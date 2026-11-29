@@ -4,21 +4,23 @@
  * Only the look changes (accent colours, the button gradient, the background glow); no figure, rule or page changes.
  * The colours of each month are in app/globals.css (html[data-season="…"]).
  */
-export interface Season { id: string; month: number; name: string; si: string; greet: string; mark: string }
+/** how the motifs move: rise (lanterns, sparks), fall (petals, leaves, snow), glow (lamps flicker in place), walk (elephants along the bottom) */
+export type Motion = 'rise' | 'fall' | 'glow' | 'walk';
+export interface Season { id: string; month: number; name: string; si: string; greet: string; mark: string; motifs: string[]; motion: Motion }
 
 export const SEASONS: Season[] = [
-  { id: 'pongal', month: 1, name: 'Thai Pongal · Duruthu', si: 'දුරුතු', greet: 'Happy Thai Pongal — harvest gold and sugarcane green', mark: '🌾' },
-  { id: 'nation', month: 2, name: 'Independence Day', si: 'නිදහස් දිනය', greet: 'Independence Day, 4 February — maroon, gold and green of the flag', mark: '🦁' },
-  { id: 'medin', month: 3, name: 'Medin · Na blossoms', si: 'මැදින්', greet: 'Medin Poya — the red young leaves of the Na tree', mark: '🌸' },
-  { id: 'avurudu', month: 4, name: 'Aluth Avurudu', si: 'අලුත් අවුරුද්ද', greet: 'Subha Aluth Avuruddak Wewa! · Iniya Puthandu Nalvazhthukkal', mark: '🌞' },
-  { id: 'vesak', month: 5, name: 'Vesak', si: 'වෙසක්', greet: 'Vesak — lanterns in the night', mark: '🏮' },
-  { id: 'poson', month: 6, name: 'Poson', si: 'පොසොන්', greet: 'Poson Poya — Mihintale, white and saffron', mark: '🪷' },
-  { id: 'esala', month: 7, name: 'Esala', si: 'ඇසළ', greet: 'Esala Poya — torches and drums', mark: '🔥' },
-  { id: 'perahera', month: 8, name: 'Kandy Esala Perahera', si: 'පෙරහැර', greet: 'Kandy Esala Perahera — royal purple and gold', mark: '🐘' },
-  { id: 'tea', month: 9, name: 'Binara · Tea country', si: 'බිනර', greet: 'Binara Poya — the green of the hill country', mark: '🍃' },
-  { id: 'vap', month: 10, name: 'Vap · Kathina', si: 'වප්', greet: 'Vap Poya — the saffron of the Kathina season', mark: '🧡' },
-  { id: 'deepavali', month: 11, name: 'Deepavali · Il', si: 'දීපාවලී', greet: 'Happy Deepavali — oil lamps, magenta and gold', mark: '🪔' },
-  { id: 'christmas', month: 12, name: 'Christmas · Unduvap', si: 'නත්තල්', greet: 'Merry Christmas — Colombo lights in red, green and gold', mark: '🎄' },
+  { id: 'pongal', month: 1, name: 'Thai Pongal · Duruthu', si: 'දුරුතු', greet: 'Happy Thai Pongal — harvest gold and sugarcane green', mark: '🌾', motifs: ['🌾', '☀️', '🌾', '🍚'], motion: 'fall' },
+  { id: 'nation', month: 2, name: 'Independence Day', si: 'නිදහස් දිනය', greet: 'Independence Day, 4 February — maroon, gold and green of the flag', mark: '🦁', motifs: ['🦁', '✨', '🪷', '✨'], motion: 'rise' },
+  { id: 'medin', month: 3, name: 'Medin · Na blossoms', si: 'මැදින්', greet: 'Medin Poya — the red young leaves of the Na tree', mark: '🌸', motifs: ['🌸', '🍃', '🌸', '🌺'], motion: 'fall' },
+  { id: 'avurudu', month: 4, name: 'Aluth Avurudu', si: 'අලුත් අවුරුද්ද', greet: 'Subha Aluth Avuruddak Wewa! · Iniya Puthandu Nalvazhthukkal', mark: '🌞', motifs: ['🌺', '🌞', '🪔', '🥥'], motion: 'fall' },
+  { id: 'vesak', month: 5, name: 'Vesak', si: 'වෙසක්', greet: 'Vesak — lanterns in the night', mark: '🏮', motifs: ['🏮', '✨', '🏮', '🏮'], motion: 'rise' },
+  { id: 'poson', month: 6, name: 'Poson', si: 'පොසොන්', greet: 'Poson Poya — Mihintale, white and saffron', mark: '🪷', motifs: ['🪷', '🤍', '✨', '🪷'], motion: 'rise' },
+  { id: 'esala', month: 7, name: 'Esala', si: 'ඇසළ', greet: 'Esala Poya — torches and drums', mark: '🔥', motifs: ['🔥', '✨', '🥁', '🔥'], motion: 'rise' },
+  { id: 'perahera', month: 8, name: 'Kandy Esala Perahera', si: 'පෙරහැර', greet: 'Kandy Esala Perahera — royal purple and gold', mark: '🐘', motifs: ['🐘', '🐘', '✨', '🔥'], motion: 'walk' },
+  { id: 'tea', month: 9, name: 'Binara · Tea country', si: 'බිනර', greet: 'Binara Poya — the green of the hill country', mark: '🍃', motifs: ['🍃', '🌿', '🍃', '🍂'], motion: 'fall' },
+  { id: 'vap', month: 10, name: 'Vap · Kathina', si: 'වප්', greet: 'Vap Poya — the saffron of the Kathina season', mark: '🧡', motifs: ['🍂', '🧡', '🍂', '✨'], motion: 'fall' },
+  { id: 'deepavali', month: 11, name: 'Deepavali · Il', si: 'දීපාවලී', greet: 'Happy Deepavali — oil lamps, magenta and gold', mark: '🪔', motifs: ['🪔', '✨', '🪔', '🪔'], motion: 'glow' },
+  { id: 'christmas', month: 12, name: 'Christmas · Unduvap', si: 'නත්තල්', greet: 'Merry Christmas — Colombo lights in red, green and gold', mark: '🎄', motifs: ['❄️', '⭐', '❄️', '✨'], motion: 'fall' },
 ];
 
 /** the theme of a month (1–12); today's month when none is given (Sri Lanka time) */

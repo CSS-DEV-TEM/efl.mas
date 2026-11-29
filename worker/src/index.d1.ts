@@ -731,7 +731,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 143; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 144; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -7085,7 +7085,10 @@ export default {
         let db = 'missing';
         let users = 0;
         if (env.DB) { try { users = (await udb(env).prepare('SELECT COUNT(*) n FROM users').first<{ n: number }>())?.n ?? 0; db = 'ok'; } catch { db = 'no tables (run schema.sql)'; } }
-        res = json({ ok: db === 'ok', db, users, kreeda: env.DB_KREEDA ? 'bound' : 'not bound', setup: db !== 'ok' ? 'fix db first' : users === 0 ? 'ready: the first sign-in creates the admin account' : 'done', realtime: env.HUB ? 'on' : 'off (polling)', version: API_VERSION, at: now() });
+        // v225 (API 144): whether the monthly theme is on — the sign-in pages show it before anyone signs in (look only)
+        let season = false;
+        if (db === 'ok') { try { season = (await getSettings(env)).seasonTheme === true; } catch { /* look only */ } }
+        res = json({ season, ok: db === 'ok', db, users, kreeda: env.DB_KREEDA ? 'bound' : 'not bound', setup: db !== 'ok' ? 'fix db first' : users === 0 ? 'ready: the first sign-in creates the admin account' : 'done', realtime: env.HUB ? 'on' : 'off (polling)', version: API_VERSION, at: now() });
       }
       else if (p === '/api/auth/login' && req.method === 'POST') res = await handleLogin(env, req);
       else if (p === '/api/maint') res = await handleMaint(env, req);

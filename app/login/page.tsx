@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { applySeason, seasonCached } from '@/lib/season';
+import { applySeason, seasonCached, seasonOf, type Season } from '@/lib/season';
+import SeasonScene from '@/components/SeasonScene';
 import { useRouter } from 'next/navigation';
 import { APP_VERSION, api, ApiError, clearSession, DIV_NAME, getDiv, getSession, saveSession, setDiv, userDivs, type Div, type MaintInfo, type User } from '@/lib/api';
 import { Credit, Logo } from '@/components/Brand';
@@ -15,8 +16,15 @@ export default function LoginPage() {
   // the system to open: MAS Active or MAS Kreeda (remembered on this device)
   const [div, setD] = useState<Div>('active');
   useEffect(() => { setD(getDiv()); }, []);
-  // v224: the monthly theme as last seen on this device
-  useEffect(() => { applySeason(seasonCached()); }, []);
+  // v224/v225: the monthly theme — as last seen on this device at once, then as the system has it (API 144 says it before sign-in)
+  const [season, setSeason] = useState<Season | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => { const d = (e as CustomEvent<{ on: boolean }>).detail; setSeason(d?.on ? seasonOf() : null); };
+    window.addEventListener('mas-season', on);
+    applySeason(seasonCached());
+    api<{ season?: boolean }>('/api/health').then((h) => { if (typeof h.season === 'boolean') applySeason(h.season); }).catch(() => {});
+    return () => window.removeEventListener('mas-season', on);
+  }, []);
   // v167: down for maintenance — the notice, and the maintenance password (the Admin signs in without it)
   const [maint, setMaint] = useState<MaintInfo | null>(null);
   const [mpw, setMpw] = useState('');
@@ -46,6 +54,7 @@ export default function LoginPage() {
 
   return (
     <main className="login-wrap">
+      {season && <SeasonScene season={season} mode="login" />}
       <div className="login-bg" aria-hidden="true"><i /><i /><i /><span className="threads" /></div>
       <form className="login card" onSubmit={submit}>
         <div className="login-logo"><Logo size={56} /></div>

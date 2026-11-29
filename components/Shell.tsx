@@ -15,6 +15,7 @@ import TableFilters from '@/components/TableFilters';
 import { CommandSearch, ICON, Icon, SideNav, isOn, type NavItem } from '@/components/SideNav';
 import AskHost from '@/components/AskHost';
 import { applySeason, seasonCached, seasonOf, type Season } from '@/lib/season';
+import SeasonScene from '@/components/SeasonScene';
 
 interface Ctx {
   user: User;
@@ -116,7 +117,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
   }, [user, guest]);
   useEffect(() => {
     if (!user || guest) return;
-    api<{ version?: number }>('/api/health').then((h) => { setApiV(h.version ?? null); setOldApi((h.version ?? 0) < NEEDS_API ? h.version ?? 0 : null); }).catch(() => {});
+    api<{ version?: number; season?: boolean }>('/api/health').then((h) => { setApiV(h.version ?? null); if (typeof h.season === 'boolean') applySeason(h.season); setOldApi((h.version ?? 0) < NEEDS_API ? h.version ?? 0 : null); }).catch(() => {});
   }, [user, guest]);
 
   // admins and viewers choose whose plan / picks they look at; editors only ever see their own
@@ -231,7 +232,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
   return (
     <ShellCtx.Provider value={{ user, guest, live: state, online, subscribe, toast }}>
       {netBusy && <div className="net-bar" role="progressbar" aria-label="Loading" />}
-      {season && <><div className="season-strip" aria-hidden /><div className="season-deco" aria-hidden>{season.mark}</div></>}
+      {season && <><div className="season-strip" aria-hidden /><SeasonScene season={season} mode="mark" /></>}
       <TableFilters />
       <div className={`app${sideMin ? ' side-min' : ''}${sideOpen ? ' side-open' : ''}`}>
         <aside className="side" aria-label="Main menu">
