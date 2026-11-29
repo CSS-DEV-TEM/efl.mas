@@ -750,7 +750,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 146; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 147; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1363,7 +1363,9 @@ async function viewScope(env: Env, req: Request): Promise<{ owner: string | null
   const asked = (new URL(req.url).searchParams.get('user') || '').trim().toLowerCase();
   // every page needs a signed-in user (no guest view)
   if (!s) throw new HttpError(401, 'Please sign in.');
-  if (s.role === 'editor') return { owner: s.u, s };
+  // v229 (API 147): a User signed in on the MAS Plan Portal sees every plan (read only: the Portal dashboard, Plant summary,
+  // Remark report); in the main system a User still sees only their own plan
+  if (s.role === 'editor' && s.app !== 'portal') return { owner: s.u, s };
   return { owner: asked && asked !== '*' ? asked : null, s };
 }
 
