@@ -186,6 +186,9 @@ const BASE_SCHEMA = [
   'CREATE TABLE IF NOT EXISTS pick_round (rid TEXT PRIMARY KEY, day TEXT NOT NULL, plant TEXT, round INTEGER NOT NULL, created_by TEXT, created_at TEXT, note TEXT)',
   // v195 (API 131): the JOB ID of a Pick, Pick all matched runs, the UR of the first run, balances completed by hand
   'CREATE TABLE IF NOT EXISTS pick_job (rid TEXT PRIMARY KEY, job_id TEXT, by_user TEXT, at TEXT)',
+  // schema 46 (v226): notifications (a plan uploaded from the MAS Plan Portal) and how far each user has read
+  'CREATE TABLE IF NOT EXISTS notify (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, rid TEXT)',
+  'CREATE TABLE IF NOT EXISTS notify_read (username TEXT PRIMARY KEY, last_id INTEGER NOT NULL DEFAULT 0, at TEXT)',
   'CREATE TABLE IF NOT EXISTS pick_run (rid TEXT NOT NULL, n INTEGER NOT NULL, started_at TEXT NOT NULL, by_user TEXT, PRIMARY KEY (rid, n))',
   `CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`,
   `CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`,
@@ -278,7 +281,7 @@ const BASE_SCHEMA = [
 ];
 /** per system (each has its own database) */
 const schemaDone = new Set<string>();
-const SCHEMA_V = '45';
+const SCHEMA_V = '46';
 async function ensureSchema(env: Env) {
   const dk = env.DIV || 'active';
   if (schemaDone.has(dk) || !env.DB) return;
@@ -557,6 +560,8 @@ async function ensureSchema(env: Env) {
   // schema 43: JOB ID, Pick all matched runs, first UR, balances completed by hand
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pick_job (rid TEXT PRIMARY KEY, job_id TEXT, by_user TEXT, at TEXT)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS notify (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, rid TEXT)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS notify_read (username TEXT PRIMARY KEY, last_id INTEGER NOT NULL DEFAULT 0, at TEXT)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pick_run (rid TEXT NOT NULL, n INTEGER NOT NULL, started_at TEXT NOT NULL, by_user TEXT, PRIMARY KEY (rid, n))'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`),
@@ -731,7 +736,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 144; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 145; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1192,6 +1197,8 @@ interface Settings {
   manualBlock?: { on: boolean; until: string | null; msg: string; boss: boolean; by?: string; at?: string };
   /** v224 (API 143): the monthly Sri Lanka theme of the website, for everyone (look only) */
   seasonTheme?: boolean;
+  /** v226 (API 145): 'auto' = the theme of the month; or one month's theme kept all year (pongal … christmas) */
+  seasonPick?: string;
 }
 /** v170: why a manual pick is not allowed now (null = allowed). boss: Admin / Head may still pick by hand when the block says so */
 function manualBlockWhy(rules: Settings, s: Session): string | null {
@@ -2225,6 +2232,50 @@ async function handleRepick(env: Env, req: Request) {
     return json({ ok: true, lines: lines.length, qty: total });
   }
   throw new HttpError(400, 'Unknown action.');
+}
+
+/**
+ * v226 (API 145): notifications for the main system — a plan uploaded from the MAS Plan Portal.
+ *  POST /api/notify {kind: 'portal-plan', rid, lines, qty, uid, job, received, file} (Editor) — kept and sent live (type "notify")
+ *  GET  /api/notify — the last 40 and how many the user has not read
+ *  POST /api/notify/read {id} — read up to this one
+ */
+async function handleNotify(env: Env, req: Request, path: string) {
+  if (path === '/api/notify/read' && req.method === 'POST') {
+    const s = await requireUser(env, req);
+    const b = (await req.json().catch(() => ({}))) as Row;
+    const id = Math.max(0, Math.floor(Number(b.id) || 0));
+    await env.DB.prepare('INSERT INTO notify_read (username, last_id, at) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET last_id = MAX(last_id, excluded.last_id), at = excluded.at').bind(s.u, id, now()).run();
+    return json({ ok: true });
+  }
+  if (req.method === 'POST') {
+    const s = await requireUser(env, req, 'editor');
+    const b = (await req.json().catch(() => ({}))) as Row;
+    if (b.kind !== 'portal-plan') throw new HttpError(400, 'Unknown notification.');
+    const rid = String(b.rid || '');
+    if (!parseRound(rid)) throw new HttpError(400, 'Unknown Pick.');
+    // only for a plan that is really there (no empty or made-up notices)
+    const have = await env.DB.prepare('SELECT COUNT(*) n, ROUND(SUM(qty), 3) q FROM plan WHERE week = ?').bind(rid).first<{ n: number; q: number }>();
+    if (!have || !Number(have.n)) throw new HttpError(409, 'This Pick has no plan lines.');
+    const clip = (x: unknown, n: number) => String(x ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+    const uid = clip(b.uid, 40), job = clip(b.job, 60), recv = clip(b.received, 20), file = clip(b.file, 120);
+    const title = `${s.u} uploaded a plan from the MAS Plan Portal`;
+    const detail = [periodLabel(rid), uid && `Pick ID ${uid}`, job && `JOB ${job}`, `${Number(have.n)} lines · QTY ${Number(have.q ?? 0)}`, recv && `received ${recv}`, file].filter(Boolean).join(' · ');
+    const at = now();
+    const r = await env.DB.prepare('INSERT INTO notify (at, by_user, kind, title, detail, rid) VALUES (?,?,?,?,?,?)').bind(at, s.u, 'portal-plan', title, detail, rid).run();
+    const id = Number(r.meta.last_row_id || 0);
+    await env.DB.prepare('DELETE FROM notify WHERE id <= ?').bind(id - 500).run();
+    if (env.HUB) {
+      try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'notify', id, kind: 'portal-plan', title, detail, rid, by: s.u, at }) }); }
+      catch { /* the bell reads them again */ }
+    }
+    return json({ ok: true, id });
+  }
+  const s = await requireUser(env, req);
+  const items = (await env.DB.prepare('SELECT id, at, by_user, kind, title, detail, rid FROM notify ORDER BY id DESC LIMIT 40').all<Row>()).results;
+  const last = Number((await env.DB.prepare('SELECT last_id FROM notify_read WHERE username = ?').bind(s.u).first<{ last_id: number }>())?.last_id ?? 0);
+  const unread = Number((await env.DB.prepare('SELECT COUNT(*) n FROM notify WHERE id > ?').bind(last).first<{ n: number }>())?.n ?? 0);
+  return json({ items, last, unread });
 }
 
 async function handleRounds(env: Env, req: Request) {
@@ -7086,9 +7137,9 @@ export default {
         let users = 0;
         if (env.DB) { try { users = (await udb(env).prepare('SELECT COUNT(*) n FROM users').first<{ n: number }>())?.n ?? 0; db = 'ok'; } catch { db = 'no tables (run schema.sql)'; } }
         // v225 (API 144): whether the monthly theme is on — the sign-in pages show it before anyone signs in (look only)
-        let season = false;
-        if (db === 'ok') { try { season = (await getSettings(env)).seasonTheme === true; } catch { /* look only */ } }
-        res = json({ season, ok: db === 'ok', db, users, kreeda: env.DB_KREEDA ? 'bound' : 'not bound', setup: db !== 'ok' ? 'fix db first' : users === 0 ? 'ready: the first sign-in creates the admin account' : 'done', realtime: env.HUB ? 'on' : 'off (polling)', version: API_VERSION, at: now() });
+        let season = false, seasonPick = 'auto';
+        if (db === 'ok') { try { const st = await getSettings(env); season = st.seasonTheme === true; seasonPick = st.seasonPick || 'auto'; } catch { /* look only */ } }
+        res = json({ season, seasonPick, ok: db === 'ok', db, users, kreeda: env.DB_KREEDA ? 'bound' : 'not bound', setup: db !== 'ok' ? 'fix db first' : users === 0 ? 'ready: the first sign-in creates the admin account' : 'done', realtime: env.HUB ? 'on' : 'off (polling)', version: API_VERSION, at: now() });
       }
       else if (p === '/api/auth/login' && req.method === 'POST') res = await handleLogin(env, req);
       else if (p === '/api/maint') res = await handleMaint(env, req);
@@ -7127,6 +7178,7 @@ export default {
             pickBinExcept: b.pickBinExcept === undefined ? (cur.pickBinExcept ?? 'FIXED') : String(b.pickBinExcept).toUpperCase().split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean).slice(0, 20).join(', '),
             zrollNeedsZinsr: b.zrollNeedsZinsr === undefined ? cur.zrollNeedsZinsr !== false : !!b.zrollNeedsZinsr,
             seasonTheme: b.seasonTheme === undefined ? cur.seasonTheme === true : !!b.seasonTheme,
+            seasonPick: b.seasonPick === undefined ? (cur.seasonPick || 'auto') : (/^(auto|pongal|nation|medin|avurudu|vesak|poson|esala|perahera|tea|vap|deepavali|christmas)$/.test(String(b.seasonPick)) ? String(b.seasonPick) : 'auto'),
             blockLocs: b.blockLocs === undefined ? (cur.blockLocs || []) : blockLocList(b.blockLocs),
             manualBlock: b.manualBlock === undefined ? cur.manualBlock : (() => {
               const m = b.manualBlock as Partial<NonNullable<Settings['manualBlock']>>;
@@ -7160,6 +7212,7 @@ export default {
       else if (p === '/api/plants/received') res = await handleReceived(env, req);
       else if (p === '/api/pullplan' && req.method === 'GET') res = await handlePullPlan(env, req);
       else if (p === '/api/rounds') res = await handleRounds(env, req);
+      else if (p === '/api/notify' || p === '/api/notify/read') res = await handleNotify(env, req, p);
       else if (p === '/api/repick') res = await handleRepick(env, req);
       else if (p === '/api/used') res = await handleUsed(env, req);
       else if (p === '/api/remark-report') res = await handleRemarkReport(env, req);

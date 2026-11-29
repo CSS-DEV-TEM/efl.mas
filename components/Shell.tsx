@@ -16,6 +16,7 @@ import { CommandSearch, ICON, Icon, SideNav, isOn, type NavItem } from '@/compon
 import AskHost from '@/components/AskHost';
 import { applySeason, seasonCached, seasonOf, type Season } from '@/lib/season';
 import SeasonScene from '@/components/SeasonScene';
+import NotifyBell from '@/components/NotifyBell';
 
 interface Ctx {
   user: User;
@@ -113,11 +114,11 @@ export default function Shell({ children, admin, allowGuest }: { children: React
   }, []);
   useEffect(() => {
     if (!user || guest) return;
-    api<{ settings: { seasonTheme?: boolean } }>('/api/settings').then((r) => applySeason(r.settings.seasonTheme === true)).catch(() => {});
+    api<{ settings: { seasonTheme?: boolean; seasonPick?: string } }>('/api/settings').then((r) => applySeason(r.settings.seasonTheme === true, undefined, r.settings.seasonPick || 'auto')).catch(() => {});
   }, [user, guest]);
   useEffect(() => {
     if (!user || guest) return;
-    api<{ version?: number; season?: boolean }>('/api/health').then((h) => { setApiV(h.version ?? null); if (typeof h.season === 'boolean') applySeason(h.season); setOldApi((h.version ?? 0) < NEEDS_API ? h.version ?? 0 : null); }).catch(() => {});
+    api<{ version?: number; season?: boolean; seasonPick?: string }>('/api/health').then((h) => { setApiV(h.version ?? null); if (typeof h.season === 'boolean') applySeason(h.season, undefined, h.seasonPick); setOldApi((h.version ?? 0) < NEEDS_API ? h.version ?? 0 : null); }).catch(() => {});
   }, [user, guest]);
 
   // admins and viewers choose whose plan / picks they look at; editors only ever see their own
@@ -264,6 +265,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
               <nav className="crumb" aria-label="You are here"><span>{DIV_NAME[div]}</span><Icon d={ICON.chev} size={13} /><b>{here}</b></nav>
               <span className="ver-badge" title={`Website ${APP_VERSION}${apiV ? ` · Worker API ${apiV}` : ''}`}>{APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span>
               {season && <span className="season-chip" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
+              {user && !guest && <NotifyBell subscribe={subscribe} toast={toast} />}
               <CommandSearch items={nav} />
               <div className="bar-right">
                 {!guest && user.role !== 'viewer' && <Link className="btn primary sm new-btn" href="/upload/"><Icon d={ICON.plus} size={16} />Upload</Link>}

@@ -22,7 +22,7 @@ export default function LoginPage() {
     const on = (e: Event) => { const d = (e as CustomEvent<{ on: boolean }>).detail; setSeason(d?.on ? seasonOf() : null); };
     window.addEventListener('mas-season', on);
     applySeason(seasonCached());
-    api<{ season?: boolean }>('/api/health').then((h) => { if (typeof h.season === 'boolean') applySeason(h.season); }).catch(() => {});
+    api<{ season?: boolean; seasonPick?: string }>('/api/health').then((h) => { if (typeof h.season === 'boolean') applySeason(h.season, undefined, h.seasonPick); }).catch(() => {});
     return () => window.removeEventListener('mas-season', on);
   }, []);
   // v167: down for maintenance — the notice, and the maintenance password (the Admin signs in without it)

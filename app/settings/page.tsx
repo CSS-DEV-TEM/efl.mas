@@ -16,7 +16,7 @@ export default function Page() {
   return <Shell admin><Settings /></Shell>;
 }
 
-export interface SystemSettings { /** v224: the monthly Sri Lanka theme for everyone */ seasonTheme?: boolean; pickBinMode?: 'only' | 'except'; pickBinExcept?: string; fullRollPct: number; defaultPickKind: 'normal' | 'offsite'; allowOffsite: boolean; allowNormalShort: boolean; allowNormalFull: boolean; deriveFromZmmbe: boolean; pfcSlocs: string[]; plantSlocs: string[]; soliPerHour: number; lateGraceMin: number; defaultTarget: string; zmmbePlants?: PlantPair[]; rollGate?: boolean; zrollAvail?: boolean; pickBin?: string; zrollNeedsZinsr?: boolean; blockLocs?: BlockLoc[]; /** v170 */ manualBlock?: ManualBlock }
+export interface SystemSettings { /** v224: the monthly Sri Lanka theme for everyone */ seasonTheme?: boolean; /** v226: 'auto' or one theme */ seasonPick?: string; pickBinMode?: 'only' | 'except'; pickBinExcept?: string; fullRollPct: number; defaultPickKind: 'normal' | 'offsite'; allowOffsite: boolean; allowNormalShort: boolean; allowNormalFull: boolean; deriveFromZmmbe: boolean; pfcSlocs: string[]; plantSlocs: string[]; soliPerHour: number; lateGraceMin: number; defaultTarget: string; zmmbePlants?: PlantPair[]; rollGate?: boolean; zrollAvail?: boolean; pickBin?: string; zrollNeedsZinsr?: boolean; blockLocs?: BlockLoc[]; /** v170 */ manualBlock?: ManualBlock }
 /** v170: manual pick blocked for a while — Pick all matched still works */
 export interface ManualBlock { on: boolean; until: string | null; msg: string; boss: boolean; by?: string; at?: string }
 export interface BlockLoc { wh: string; loc: string; note?: string }
@@ -287,43 +287,61 @@ function ReportRules({ toast }: { toast: (m: string) => void }) {
 /** v224: the monthly Sri Lanka theme — on / off for everyone, and a preview of any month (only on this screen, nothing saved) */
 function LookSettings({ toast }: { toast: (m: string) => void }) {
   const [on, setOn] = useState<boolean | null>(null);
+  const [pick, setPick] = useState('auto');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
   const [prev, setPrev] = useState(0);
-  useEffect(() => { api<{ settings: SystemSettings }>('/api/settings').then((r) => setOn(r.settings.seasonTheme === true)).catch((e) => setErr(e instanceof Error ? e.message : 'Could not load.')); }, []);
+  useEffect(() => { api<{ settings: SystemSettings }>('/api/settings').then((r) => { setOn(r.settings.seasonTheme === true); setPick(r.settings.seasonPick || 'auto'); }).catch((e) => setErr(e instanceof Error ? e.message : 'Could not load.')); }, []);
   // leaving the page ends a preview (only on leaving — not while choosing another month)
-  const live = useRef({ prev: 0, on: false });
-  live.current = { prev, on: on === true };
-  useEffect(() => () => { if (live.current.prev) applySeason(live.current.on); }, []);
-  const save = async (v: boolean) => {
-    const was = on === true;
-    setOn(v); setBusy(true); setErr('');
+  const live = useRef({ prev: 0, on: false, pick: 'auto' });
+  live.current = { prev, on: on === true, pick };
+  useEffect(() => () => { if (live.current.prev) applySeason(live.current.on, undefined, live.current.pick); }, []);
+  /** saves the switch and / or the theme chosen by hand (v226, API 145) */
+  const save = async (next: { seasonTheme?: boolean; seasonPick?: string }) => {
+    const was = { on: on === true, pick };
+    if (next.seasonTheme !== undefined) setOn(next.seasonTheme);
+    if (next.seasonPick !== undefined) setPick(next.seasonPick);
+    setBusy(true); setErr('');
     try {
-      const r = await api<{ settings: SystemSettings }>('/api/settings', { method: 'POST', body: { seasonTheme: v } });
-      const ok = r.settings.seasonTheme === true;
-      if (ok !== v) throw new Error('The Worker did not keep this setting — upload the new worker.js (API 143) first.');
-      setOn(ok); setPrev(0); applySeason(ok);
-      toast(ok ? `Monthly theme on — ${seasonOf().name}` : 'Monthly theme off');
-    } catch (e) { setOn(was); setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setBusy(false); }
+      const r = await api<{ settings: SystemSettings }>('/api/settings', { method: 'POST', body: next });
+      const ok = r.settings.seasonTheme === true, pk = r.settings.seasonPick;
+      if (next.seasonTheme !== undefined && ok !== next.seasonTheme) throw new Error('The Worker did not keep this setting — upload the new worker.js first.');
+      if (next.seasonPick !== undefined && pk !== next.seasonPick) throw new Error('The Worker did not keep the chosen theme — upload the new worker.js (API 145) first.');
+      setOn(ok); setPick(pk || 'auto'); setPrev(0); applySeason(ok, undefined, pk || 'auto');
+      const th = seasonOf();
+      toast(!ok ? 'Monthly theme off' : (pk && pk !== 'auto') ? `Theme kept: ${th.mark} ${th.name}` : `Theme by month — ${th.mark} ${th.name}`);
+    } catch (e) { setOn(was.on); setPick(was.pick); setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setBusy(false); }
   };
   if (on === null) return <section className="card">{err ? <div className="notice bad">{err}</div> : <Loader />}</section>;
-  const now = seasonOf();
+  const monthName = (m: number) => new Date(2026, m - 1, 1).toLocaleString('en', { month: 'long' });
+  const now = seasonOf(Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Colombo', month: 'numeric' }).format(new Date())));
   return (
     <section className="card set-card">
       <h2>Look</h2>
       <div className="set-grid">
         <label className="set-row">
-          <span><b>Monthly Sri Lanka theme</b><small>The colours change with the month — this month: <b>{now.mark} {now.name}</b> ({now.greet}). Everyone sees it. Only the colours change: no figure, rule or page.</small></span>
-          <input type="checkbox" checked={on} disabled={busy} onChange={(e) => void save(e.target.checked)} aria-label="Monthly Sri Lanka theme" />
+          <span><b>Sri Lanka theme</b><small>Colours and moving motifs of a Sri Lankan festival. Everyone sees it (also the MAS Plan Portal). Only the look changes: no figure, rule or page.</small></span>
+          <input type="checkbox" checked={on} disabled={busy} onChange={(e) => void save({ seasonTheme: e.target.checked })} aria-label="Sri Lanka theme" />
         </label>
         <div className="set-row">
-          <span><b>Preview a month</b><small>Shows a month&apos;s theme on this screen only. Nothing is saved; it ends when you leave Settings.</small></span>
+          <span><b>Theme</b><small><b>Auto</b> changes with the month (this month: {now.mark} {now.name}). Or choose one theme to keep until you change it.</small></span>
+          <select value={pick} disabled={busy || !on} onChange={(e) => void save({ seasonPick: e.target.value })} aria-label="Theme">
+            <option value="auto">Auto — by the month</option>
+            {SEASONS.map((x) => <option key={x.id} value={x.id}>{x.mark} {x.name} ({monthName(x.month)})</option>)}
+          </select>
+        </div>
+        <div className="set-row">
+          <span><b>Preview</b><small>Shows a theme on this screen only. Nothing is saved; it ends when you leave Settings.</small></span>
           <select value={prev} onChange={(e) => { const m = Number(e.target.value); setPrev(m); applySeason(on, m || undefined); }} aria-label="Preview month">
             <option value={0}>— none —</option>
-            {SEASONS.map((x) => <option key={x.id} value={x.month}>{new Date(2026, x.month - 1, 1).toLocaleString('en', { month: 'long' })} · {x.mark} {x.name}</option>)}
+            {SEASONS.map((x) => <option key={x.id} value={x.month}>{monthName(x.month)} · {x.mark} {x.name}</option>)}
           </select>
         </div>
       </div>
-      <div className="season-swatches" aria-hidden>{SEASONS.map((x) => <span key={x.id} data-season-sw={x.id} title={`${x.name} — ${x.greet}`}>{x.mark}<small>{new Date(2026, x.month - 1, 1).toLocaleString('en', { month: 'short' })}</small></span>)}</div>
+      <div className="season-swatches">{SEASONS.map((x) => (
+        <button type="button" key={x.id} data-season-sw={x.id} className={on && pick === x.id ? 'on' : ''} disabled={busy || !on} title={`Keep this theme: ${x.name} — ${x.greet}`}
+          onClick={() => void save({ seasonPick: pick === x.id ? 'auto' : x.id })} aria-pressed={on && pick === x.id}>
+          {x.mark}<small>{new Date(2026, x.month - 1, 1).toLocaleString('en', { month: 'short' })}</small></button>))}</div>
+      <p className="muted small" style={{ marginBottom: 0 }}>Click a colour to keep that theme; click it again for Auto.</p>
       {err && <div className="notice bad">{err}</div>}
     </section>
   );

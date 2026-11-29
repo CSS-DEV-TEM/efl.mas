@@ -23,8 +23,14 @@ export const SEASONS: Season[] = [
   { id: 'christmas', month: 12, name: 'Christmas · Unduvap', si: 'නත්තල්', greet: 'Merry Christmas — Colombo lights in red, green and gold', mark: '🎄', motifs: ['❄️', '⭐', '❄️', '✨'], motion: 'fall' },
 ];
 
-/** the theme of a month (1–12); today's month when none is given (Sri Lanka time) */
+const PICK_KEY = 'mas-season-pick';
+/** v226: the theme chosen in Settings — 'auto' (the month's) or one theme kept all year */
+let picked = 'auto';
+try { if (typeof localStorage !== 'undefined') picked = localStorage.getItem(PICK_KEY) || 'auto'; } catch { /* only a convenience */ }
+export const seasonPicked = () => picked;
+/** the theme of a month (1–12); with no month: the theme chosen by hand, else today's month (Sri Lanka time) */
 export function seasonOf(month?: number): Season {
+  if (!month && picked !== 'auto') { const f = SEASONS.find((s) => s.id === picked); if (f) return f; }
   const m = month ?? Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Colombo', month: 'numeric' }).format(new Date()));
   return SEASONS.find((s) => s.month === m) ?? SEASONS[0];
 }
@@ -33,8 +39,9 @@ const KEY = 'mas-season';
 /** the last setting seen on this device (so the sign-in page and the public dashboard show it too) */
 export function seasonCached(): boolean { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } }
 /** put the theme on the page (or take it off); `preview` = a month shown only for a look, nothing saved */
-export function applySeason(on: boolean, preview?: number) {
+export function applySeason(on: boolean, preview?: number, pick?: string) {
   if (typeof document === 'undefined') return;
+  if (pick !== undefined) { picked = SEASONS.some((x) => x.id === pick) ? pick : 'auto'; try { localStorage.setItem(PICK_KEY, picked); } catch { /* only a convenience */ } }
   const el = document.documentElement;
   if (on || preview) el.dataset.season = seasonOf(preview).id; else delete el.dataset.season;
   if (!preview) { try { localStorage.setItem(KEY, on ? '1' : '0'); } catch { /* only a convenience */ } }

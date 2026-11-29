@@ -2320,3 +2320,29 @@ html[data-season] .login-wrap > .login { position: relative; z-index: 2; }
 html[data-season] .login-wrap .login-bg { opacity: .25; }
 @media (prefers-reduced-motion: reduce) { .season-scene span { animation: none !important; } .season-scene.m-rise span { bottom: auto; top: calc(10% + var(--sway) * 1.2); } .season-scene.m-fall span { top: calc(12% + var(--sway) * 1.3); } .season-scene.m-walk span { left: auto; right: 10%; } }
 @media print { .season-scene { display: none !important; } }
+/* v226: the theme swatches are buttons — the kept one is marked */
+.season-swatches button { display: grid; place-items: center; gap: 2px; padding: 10px 4px; border-radius: 14px; color: #fff; font-size: 20px; border: 2px solid transparent; cursor: pointer; font-family: inherit; transition: transform .12s ease; }
+.season-swatches button small { font-size: 11px; font-weight: 600; }
+.season-swatches button:hover:not(:disabled) { transform: translateY(-2px); }
+.season-swatches button.on { border-color: var(--ink); box-shadow: 0 0 0 3px var(--accent-soft); }
+.season-swatches button:disabled { opacity: .45; cursor: default; }
+/* v226: the notification bell and its list */
+.nb-btn { position: relative; display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink-2); cursor: pointer; flex: none; }
+.nb-btn:hover { color: var(--ink); border-color: var(--line-strong); }
+.nb-btn.has { color: var(--accent); }
+.nb-btn.has svg { animation: nb-ring 1.6s ease-in-out 2; transform-origin: 50% 10%; }
+@keyframes nb-ring { 0%, 60%, 100% { transform: rotate(0); } 10%, 30% { transform: rotate(14deg); } 20%, 40% { transform: rotate(-14deg); } }
+.nb-count { position: absolute; top: -4px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #e5383b; color: #fff; font-size: 10.5px; line-height: 18px; text-align: center; font-weight: 700; box-shadow: 0 0 0 2px var(--panel); }
+.nb-back { position: fixed; inset: 0; z-index: 390; }
+.nb-panel { position: fixed; z-index: 400; width: min(380px, calc(100vw - 16px)); max-height: min(70vh, 520px); overflow: auto; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 60px -18px rgba(0, 0, 0, .45); }
+.nb-panel header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.nb-panel ul { list-style: none; margin: 0; padding: 6px; }
+.nb-item { display: grid; grid-template-columns: 30px 1fr; gap: 10px; padding: 10px 8px; border-radius: 10px; }
+.nb-item:hover { background: var(--panel-2); }
+.nb-item > span:last-child { display: grid; gap: 2px; min-width: 0; }
+.nb-item b { font-size: 13px; }
+.nb-item small { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.nb-item time { color: var(--ink-3); font-size: 11px; }
+.nb-ico { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 14px; }
+.nb-empty { padding: 18px 14px; margin: 0; }
+@media (prefers-reduced-motion: reduce) { .nb-btn.has svg { animation: none; } }
