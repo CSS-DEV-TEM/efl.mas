@@ -44,7 +44,7 @@ async function userDivs(env: Env, u: string, role: Role): Promise<Div[]> {
 const hubName = (env: Env) => (env.DIV === 'kreeda' ? 'kreeda' : 'main');
 /** admin: everything incl. system settings · head: everything except system settings · editor (user): own plan and picks · viewer: read only */
 const isBoss = (s: Session | null) => !!s && (s.role === 'admin' || s.role === 'head');
-interface Session { u: string; role: Role; exp: number; /** v167: signed in with the maintenance password of this shutdown (its id) */ mp?: string }
+interface Session { u: string; role: Role; exp: number; /** v167: signed in with the maintenance password of this shutdown (its id) */ mp?: string; /** v228: signed in on the MAS Plan Portal */ app?: 'portal' }
 
 const STOCK_SRCS = ['zmmbe', 'kfc', 'pfc', 'plant'] as const;
 const ALL_SRCS = ['plan', ...STOCK_SRCS, 'trr'] as const;
@@ -100,7 +100,10 @@ async function verifyToken(env: Env, token: string | null): Promise<Session | nu
   if (!ok) return null;
   try {
     const s = JSON.parse(new TextDecoder().decode(fromB64url(body))) as Session;
-    return s.exp > Date.now() ? s : null;
+    if (!(s.exp > Date.now())) return null;
+    // v228: a Portal sign-in stops (within a minute, on every route) when the Admin takes the user's Portal access away
+    if (s.app === 'portal' && s.role !== 'admin' && !(await portalOk(env, s.u))) return null;
+    return s;
   } catch { return null; }
 }
 
@@ -288,6 +291,8 @@ async function ensureSchema(env: Env) {
   // the users table (main database) gets each user's systems: Active, Kreeda or both
   try { await udb(env).prepare('CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT, plant TEXT)').run(); } catch { /* there */ }
   try { await udb(env).prepare("ALTER TABLE users ADD COLUMN divs TEXT DEFAULT 'active'").run(); } catch { /* already there */ }
+  // v228 (API 146): who may sign in on the MAS Plan Portal (given in the main system → Settings → Users & roles; Admin always)
+  try { await udb(env).prepare('ALTER TABLE users ADD COLUMN portal INTEGER DEFAULT 0').run(); } catch { /* already there */ }
   // a new database: made as it is now in one go (no step-by-step upgrade needed)
   if (!(await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plan'").first())) {
     await env.DB.batch([...BASE_SCHEMA.map((q) => env.DB.prepare(q)), env.DB.prepare("INSERT INTO config (k, v) VALUES ('schema_v', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(SCHEMA_V)]);
@@ -692,6 +697,15 @@ async function requireUser(env: Env, req: Request, min: Role = 'viewer'): Promis
   if (rank[s.role] < rank[min]) throw new HttpError(403, `This needs ${min} access.`);
   return s;
 }
+const portalCache = new Map<string, { ok: boolean; at: number }>();
+async function portalOk(env: Env, u: string): Promise<boolean> {
+  const c = portalCache.get(u);
+  if (c && Date.now() - c.at < 60e3) return c.ok;
+  let ok = false;
+  try { ok = Number((await udb(env).prepare('SELECT portal FROM users WHERE username = ?').bind(u).first<{ portal: number }>())?.portal ?? 0) === 1; } catch { ok = false; }
+  portalCache.set(u, { ok, at: Date.now() });
+  return ok;
+}
 
 async function broadcast(env: Env, msg: Record<string, unknown>) {
   // every change bumps "rev": open dashboards ask /api/changes (one row) and reload only when it moved
@@ -736,7 +750,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 145; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 146; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -6582,7 +6596,7 @@ async function handleMaint(env: Env, req: Request) {
 }
 
 async function handleLogin(env: Env, req: Request) {
-  const { username, password, maint_pw } = (await req.json()) as { username?: string; password?: string; maint_pw?: string };
+  const { username, password, maint_pw, app } = (await req.json()) as { username?: string; password?: string; maint_pw?: string; app?: string };
   const u = (username || '').trim().toLowerCase();
   if (!u || !password) throw new HttpError(400, 'Enter a username and password.');
   let user = await udb(env).prepare('SELECT * FROM users WHERE username = ?').bind(u).first<{ username: string; pass_hash: string; salt: string; role: Role }>();
@@ -6605,6 +6619,14 @@ async function handleLogin(env: Env, req: Request) {
     if (!safeEqual(h.hash, user.pass_hash)) throw new HttpError(401, 'Wrong username or password.');
   }
   const session: Session = { u: user.username, role: user.role, exp: Date.now() + 12 * 3600 * 1000 };
+  // v228: the MAS Plan Portal — only users given Portal access in the main system (Admin always); its sign-in is marked
+  if (app === 'portal') {
+    if (user.role !== 'admin') {
+      portalCache.delete(user.username);
+      if (!(await portalOk(env, user.username))) throw new HttpError(403, 'You have no access to the MAS Plan Portal. Ask the Admin to give it in the main system (Settings → Users & roles).');
+    }
+    session.app = 'portal';
+  }
   // v167: while the system is down for maintenance only the Admin, or the maintenance password, gets in
   const m = await maintOf(udb(env), true);
   if (m && user.role !== 'admin') {
@@ -6619,12 +6641,14 @@ async function handleLogin(env: Env, req: Request) {
 
 async function handleUsers(env: Env, req: Request, path: string) {
   const s = await requireUser(env, req, 'admin');
+  // v228: users and roles are made and changed only in the main system — not from the MAS Plan Portal
+  if (s.app === 'portal') throw new HttpError(403, 'Users and roles are managed in the main system only.');
   if (req.method === 'GET') {
-    const r = await udb(env).prepare('SELECT username, role, plant, created_at, divs FROM users ORDER BY username').all();
+    const r = await udb(env).prepare('SELECT username, role, plant, created_at, divs, portal FROM users ORDER BY username').all();
     return json({ users: r.results });
   }
   if (req.method === 'POST') {
-    const b = (await req.json()) as { username?: string; password?: string; role?: Role; plant?: string | null; divs?: string[] };
+    const b = (await req.json()) as { username?: string; password?: string; role?: Role; plant?: string | null; divs?: string[]; portal?: boolean };
     const u = (b.username || '').trim().toLowerCase();
     if (!/^[a-z0-9._-]{2,32}$/.test(u)) throw new HttpError(400, 'Username: 2–32 letters, numbers, dot, dash or underscore.');
     if (!b.role || !['admin', 'head', 'editor', 'viewer'].includes(b.role)) throw new HttpError(400, 'Choose a role.');
@@ -6642,7 +6666,9 @@ async function handleUsers(env: Env, req: Request, path: string) {
     if ('plant' in b) await udb(env).prepare('UPDATE users SET plant = ? WHERE username = ?').bind(cleanPlant(b.plant), u).run();
     // the systems the user can open: MAS Active, MAS Kreeda or both (Admin and Head always have both)
     if (Array.isArray(b.divs)) { const d = parseDivs(b.divs.join(',')); await udb(env).prepare('UPDATE users SET divs = ? WHERE username = ?').bind(d.join(','), u).run(); divCache.delete(u); }
-    await logActivity(env, s.u, 'user', `${existing ? 'Updated' : 'Added'} ${u} (${b.role}${cleanPlant(b.plant) ? ', ' + cleanPlant(b.plant) : ''}${Array.isArray(b.divs) ? ', ' + parseDivs(b.divs.join(',')).map((d) => DIV_NAME[d]).join(' + ') : ''})`);
+    // v228: MAS Plan Portal access
+    if (typeof b.portal === 'boolean') { await udb(env).prepare('UPDATE users SET portal = ? WHERE username = ?').bind(b.portal ? 1 : 0, u).run(); portalCache.delete(u); }
+    await logActivity(env, s.u, 'user', `${existing ? 'Updated' : 'Added'} ${u} (${b.role}${cleanPlant(b.plant) ? ', ' + cleanPlant(b.plant) : ''}${Array.isArray(b.divs) ? ', ' + parseDivs(b.divs.join(',')).map((d) => DIV_NAME[d]).join(' + ') : ''}${typeof b.portal === 'boolean' ? (b.portal ? ', Portal access' : ', no Portal access') : ''})`);
     return json({ ok: true });
   }
   if (req.method === 'DELETE') {

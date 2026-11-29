@@ -6,7 +6,7 @@ import { ago } from '@/lib/calc';
 import { askConfirm } from '@/lib/ask';
 
 
-interface U { username: string; role: Role; plant?: string | null; created_at: string; divs?: string | null }
+interface U { username: string; role: Role; plant?: string | null; created_at: string; divs?: string | null; /** v228: may sign in on the MAS Plan Portal */ portal?: number | null }
 const divsOf = (u: { role: Role; divs?: string | null }): Div[] => (u.role === 'admin' || u.role === 'head' ? ['active', 'kreeda'] : (String(u.divs || 'active').split(',').filter((d): d is Div => d === 'active' || d === 'kreeda')));
 /** MAS Active, MAS Kreeda or both */
 function DivPick({ value, onChange, disabled }: { value: Div[]; onChange: (d: Div[]) => void; disabled?: boolean }) {
@@ -28,7 +28,7 @@ const ROLE_HELP: Record<Role, string> = {
 export function UsersAdmin() {
   const { user, toast } = useShell();
   const [list, setList] = useState<U[]>([]);
-  const [form, setForm] = useState({ username: '', password: '', role: 'editor' as Role, plant: '', divs: ['active'] as Div[] });
+  const [form, setForm] = useState({ username: '', password: '', role: 'editor' as Role, plant: '', divs: ['active'] as Div[], portal: false });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -43,13 +43,18 @@ export function UsersAdmin() {
     try {
       await api('/api/users', { method: 'POST', body: form });
       toast(`Saved ${form.username}`);
-      setForm({ username: '', password: '', role: 'editor', plant: '', divs: ['active'] });
+      setForm({ username: '', password: '', role: 'editor', plant: '', divs: ['active'], portal: false });
       load();
     } catch (e) { setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setBusy(false); }
   }
   async function remove(u: string) {
     if (!await askConfirm(`Remove ${u}? They will be signed out when their session ends.`)) return;
     try { await api('/api/users/' + encodeURIComponent(u), { method: 'DELETE' }); load(); } catch (e) { toast(e instanceof Error ? e.message : 'Could not remove.'); }
+  }
+  /** v228: MAS Plan Portal access (Admin always has it) */
+  async function setPortal(u: U, on: boolean) {
+    try { await api('/api/users', { method: 'POST', body: { username: u.username, role: u.role, portal: on } }); toast(`${u.username}: ${on ? 'can sign in on the MAS Plan Portal' : 'no MAS Plan Portal access'}`); load(); }
+    catch (e) { toast(e instanceof Error ? e.message : 'Could not change Portal access.'); }
   }
   async function setDivs(u: U, divs: Div[]) {
     try { await api('/api/users', { method: 'POST', body: { username: u.username, role: u.role, divs } }); toast(`${u.username}: ${divs.map((d) => DIV_NAME[d]).join(' + ')}`); load(); } catch (e) { toast(e instanceof Error ? e.message : 'Could not change access.'); }
@@ -71,16 +76,17 @@ export function UsersAdmin() {
             </select>
           </label>
           <label>Systems<DivPick value={form.role === 'admin' || form.role === 'head' ? ['active', 'kreeda'] : form.divs} disabled={form.role === 'admin' || form.role === 'head'} onChange={(d) => setForm({ ...form, divs: d })} /></label>
+          <label className="au-portal"><input type="checkbox" checked={form.role === 'admin' || form.portal} disabled={form.role === 'admin'} onChange={(e) => setForm({ ...form, portal: e.target.checked })} />MAS Plan Portal</label>
           <button className="btn primary" type="submit" aria-busy={!!busy || undefined} disabled={busy}>Save user</button>
         </form>
-        <p className="sub" style={{ marginTop: 10 }}>{ROLE_HELP[form.role]}. {form.role === 'admin' || form.role === 'head' ? 'Admin and Head open both systems (switch in the header).' : 'Choose the systems this user can open: MAS Active, MAS Kreeda or both.'}</p>
+        <p className="sub" style={{ marginTop: 10 }}>{ROLE_HELP[form.role]}. {form.role === 'admin' || form.role === 'head' ? 'Admin and Head open both systems (switch in the header).' : 'Choose the systems this user can open: MAS Active, MAS Kreeda or both.'} <b>MAS Plan Portal</b>: tick it to let the user sign in on the Portal (Admin always can). Users and roles are made only here, in the main system.</p>
         {err && <div className="notice bad">{err}</div>}
       </section>
 
       <section className="card table-card">
         <div className="table-wrap" style={{ maxHeight: 'none' }}>
           <table className="ledger">
-            <thead><tr><th><button tabIndex={-1}>Username</button></th><th><button tabIndex={-1}>Role</button></th><th><button tabIndex={-1}>Systems</button></th><th><button tabIndex={-1}>Added</button></th><th /></tr></thead>
+            <thead><tr><th><button tabIndex={-1}>Username</button></th><th><button tabIndex={-1}>Role</button></th><th><button tabIndex={-1}>Systems</button></th><th><button tabIndex={-1}>Portal</button></th><th><button tabIndex={-1}>Added</button></th><th /></tr></thead>
             <tbody>
               {list.map((u) => (
                 <tr key={u.username}>
@@ -92,6 +98,8 @@ export function UsersAdmin() {
                     </select>
                   </td>
                   <td><DivPick value={divsOf(u)} disabled={u.role === 'admin' || u.role === 'head'} onChange={(d) => setDivs(u, d)} /></td>
+                  <td><label className="au-portal" title={u.role === 'admin' ? 'Admin always has Portal access' : 'May sign in on the MAS Plan Portal'}>
+                    <input type="checkbox" checked={u.role === 'admin' || Number(u.portal) === 1} disabled={u.role === 'admin'} onChange={(e) => void setPortal(u, e.target.checked)} aria-label={`MAS Plan Portal access for ${u.username}`} />{u.role === 'admin' || Number(u.portal) === 1 ? 'Yes' : 'No'}</label></td>
                   <td className="muted">{ago(u.created_at)}</td>
                   <td style={{ textAlign: 'right' }}>{u.username !== user.username && <button className="btn sm danger" onClick={() => remove(u.username)}>Remove</button>}</td>
                 </tr>

@@ -2357,3 +2357,6 @@ html[data-season] .login-wrap .login-bg { opacity: .25; }
 .bal-sel .n { text-align: right; font-variant-numeric: tabular-nums; }
 .bal-sel .n.re { color: #3b82f6; font-weight: 600; }
 @media (max-width: 560px) { .bal-sum { grid-template-columns: repeat(2, 1fr); } .bal-sel .bal-head, .bal-sel label { grid-template-columns: 20px 1fr 70px 70px; } .bal-sel .bal-head span:nth-child(3) { display: none; } }
+/* v228: MAS Plan Portal access in Users & roles */
+.au-portal { display: inline-flex !important; flex-direction: row !important; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; cursor: pointer; }
+.au-portal input { width: auto !important; min-height: 0 !important; margin: 0; }
