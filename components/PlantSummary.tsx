@@ -288,9 +288,12 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
                 // the Can re-pick lines first
                 const all = [...done.k.rp.open].sort((a, b) => Number(isRe(b)) - Number(isRe(a))), re = all.filter(isRe);
                 const chosen = all.filter((x) => sel.has(refOf(x.l))), q = chosen.reduce((t, x) => t + x.bal, 0);
+                // v227: of that balance, how much has UR (Can re-pick) — the rest has no stock
+                const canOf = (x: { l: Line }) => done.k.rp.reCan.get(refOf(x.l)) ?? 0;
+                const qCan = chosen.reduce((t, x) => t + Math.min(x.bal, canOf(x)), 0), qNo = Math.max(0, q - qCan);
                 const flip = (ref: string) => setSel((m) => { const n = new Set(m); if (n.has(ref)) n.delete(ref); else n.add(ref); return n; });
                 return <>
-                  <p className="muted small">Tick the lines to complete. Their balance (plan QTY − dispatched) goes to the category you choose and becomes 0. Undo opens it again. <b>Can re-pick</b> lines have new UR since the first pick.</p>
+                  <p className="muted small">Tick the lines to complete. Each line&apos;s <b>whole balance</b> (plan QTY − dispatched) goes to the category you choose and becomes 0. Undo opens it again. <b>Can re-pick</b> = the part new UR can still cover; the rest of the balance has no UR.</p>
                   <div className="bal-cats" role="radiogroup" aria-label="Category">
                     {BAL_CATS.map((c) => <label key={c.v} className={doneCat === c.v ? 'on' : ''}><input type="radio" name="balcat" value={c.v} checked={doneCat === c.v} onChange={() => setDoneCat(c.v)} />{c.label}</label>)}
                   </div>
@@ -298,13 +301,21 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
                     <button type="button" className="btn sm" onClick={() => setSel(new Set(all.map((x) => refOf(x.l))))}>All · {all.length}</button>
                     {re.length > 0 && <button type="button" className="btn sm" onClick={() => setSel(new Set(re.map((x) => refOf(x.l))))}>Can re-pick only · {re.length}</button>}
                     <button type="button" className="btn sm" onClick={() => setSel(new Set())}>None</button>
-                    <span className="muted small">{chosen.length} of {all.length} lines · <b>{fmt(q, 2)}</b></span>
                   </div>
-                  <div className="bal-lines bal-sel">{all.map((x) => { const ref = refOf(x.l), isRe = done.k.rp.reRefs.has(ref); return (
+                  <div className="bal-sum" aria-live="polite">
+                    <span><small>Lines</small><b>{chosen.length} of {all.length}</b></span>
+                    <span><small>Balance to complete</small><b>{fmt(q, 2)}</b></span>
+                    <span className="re"><small>of it Can re-pick (has UR)</small><b>{fmt(qCan, 2)}</b></span>
+                    <span className="no"><small>of it no UR</small><b>{fmt(qNo, 2)}</b></span>
+                  </div>
+                  {doneCat === 'dispatched' && qNo > 0.0005 && <div className="notice warn small">Only <b>{fmt(qCan, 2)}</b> of these lines has UR. Completing as <b>Dispatched</b> counts the whole <b>{fmt(q, 2)}</b> as dispatched — including <b>{fmt(qNo, 2)}</b> with no stock. If that part was not sent, choose <b>Shortage</b> for it (tick those lines separately).</div>}
+                  <div className="bal-lines bal-sel">
+                    <div className="bal-head" aria-hidden><span /><span>SO / LI</span><span>Item</span><span className="n">Can re-pick</span><span className="n">Balance</span></div>
+                    {all.map((x) => { const ref = refOf(x.l), isRe = done.k.rp.reRefs.has(ref), c = Math.min(x.bal, canOf(x)); return (
                     <label key={ref} className={sel.has(ref) ? 'on' : ''}>
                       <input type="checkbox" checked={sel.has(ref)} onChange={() => flip(ref)} />
                       <span className="mono">{x.l.so} / {x.l.li}</span><span className="mono muted">{x.l.item}</span>
-                      {isRe ? <span className="ps-chip info">Can re-pick</span> : <span />}
+                      <span className={`n ${isRe ? 're' : 'muted'}`}>{isRe ? fmt(c, 2) : '—'}</span>
                       <b>{fmt(x.bal, 2)}</b>
                     </label>); })}</div>
                 </>;

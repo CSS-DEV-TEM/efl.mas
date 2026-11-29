@@ -2346,3 +2346,14 @@ html[data-season] .login-wrap .login-bg { opacity: .25; }
 .nb-ico { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 14px; }
 .nb-empty { padding: 18px 14px; margin: 0; }
 @media (prefers-reduced-motion: reduce) { .nb-btn.has svg { animation: none; } }
+/* v227: Complete balance — the balance against the part that has UR (Can re-pick) */
+.bal-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 2px 0 8px; }
+.bal-sum span { display: grid; gap: 1px; padding: 7px 10px; border-radius: 10px; background: var(--panel-2); min-width: 0; }
+.bal-sum small { font-size: 11px; color: var(--ink-3); }
+.bal-sum b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.bal-sum .re b { color: #3b82f6; } .bal-sum .no b { color: var(--bad); }
+.bal-sel .bal-head { display: grid; grid-template-columns: 20px minmax(110px, auto) minmax(0, 1fr) 86px 80px; gap: 10px; padding: 2px 8px 4px; font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .03em; }
+.bal-sel label { grid-template-columns: 20px minmax(110px, auto) minmax(0, 1fr) 86px 80px; }
+.bal-sel .n { text-align: right; font-variant-numeric: tabular-nums; }
+.bal-sel .n.re { color: #3b82f6; font-weight: 600; }
+@media (max-width: 560px) { .bal-sum { grid-template-columns: repeat(2, 1fr); } .bal-sel .bal-head, .bal-sel label { grid-template-columns: 20px 1fr 70px 70px; } .bal-sel .bal-head span:nth-child(3) { display: none; } }
