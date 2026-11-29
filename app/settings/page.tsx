@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader } from '@/components/Loader';
 import Shell, { useShell } from '@/components/Shell';
 import { ClearDatabase, UsersAdmin } from '@/components/AdminUsers';
@@ -10,18 +10,19 @@ import DataApi from '@/components/DataApi';
 import { api } from '@/lib/api';
 import type { PlantInfo } from '@/lib/summary';
 import { askConfirm } from '@/lib/ask';
+import { SEASONS, applySeason, seasonOf } from '@/lib/season';
 
 export default function Page() {
   return <Shell admin><Settings /></Shell>;
 }
 
-export interface SystemSettings { pickBinMode?: 'only' | 'except'; pickBinExcept?: string; fullRollPct: number; defaultPickKind: 'normal' | 'offsite'; allowOffsite: boolean; allowNormalShort: boolean; allowNormalFull: boolean; deriveFromZmmbe: boolean; pfcSlocs: string[]; plantSlocs: string[]; soliPerHour: number; lateGraceMin: number; defaultTarget: string; zmmbePlants?: PlantPair[]; rollGate?: boolean; zrollAvail?: boolean; pickBin?: string; zrollNeedsZinsr?: boolean; blockLocs?: BlockLoc[]; /** v170 */ manualBlock?: ManualBlock }
+export interface SystemSettings { /** v224: the monthly Sri Lanka theme for everyone */ seasonTheme?: boolean; pickBinMode?: 'only' | 'except'; pickBinExcept?: string; fullRollPct: number; defaultPickKind: 'normal' | 'offsite'; allowOffsite: boolean; allowNormalShort: boolean; allowNormalFull: boolean; deriveFromZmmbe: boolean; pfcSlocs: string[]; plantSlocs: string[]; soliPerHour: number; lateGraceMin: number; defaultTarget: string; zmmbePlants?: PlantPair[]; rollGate?: boolean; zrollAvail?: boolean; pickBin?: string; zrollNeedsZinsr?: boolean; blockLocs?: BlockLoc[]; /** v170 */ manualBlock?: ManualBlock }
 /** v170: manual pick blocked for a while — Pick all matched still works */
 export interface ManualBlock { on: boolean; until: string | null; msg: string; boss: boolean; by?: string; at?: string }
 export interface BlockLoc { wh: string; loc: string; note?: string }
 export interface PlantPair { plant: string; soPlant: string; link: string }
 
-const TABS = [['plants', 'Plants'], ['zmmbe', 'ZMMBE plants'], ['reports', 'Locations'], ['time', 'Time setup'], ['plans', 'Plans (data change)'], ['pick', 'Pick rules'], ['users', 'Users & roles'], ['data', 'Data manager'], ['backup', 'Backup & Restore'], ['database', 'Database'], ['api', 'Data API'], ['maint', 'Maintenance']] as const;
+const TABS = [['plants', 'Plants'], ['zmmbe', 'ZMMBE plants'], ['reports', 'Locations'], ['time', 'Time setup'], ['plans', 'Plans (data change)'], ['pick', 'Pick rules'], ['users', 'Users & roles'], ['data', 'Data manager'], ['backup', 'Backup & Restore'], ['database', 'Database'], ['api', 'Data API'], ['maint', 'Maintenance'], ['look', 'Look']] as const;
 type Tab = (typeof TABS)[number][0];
 
 /** Admin only: the system settings. Head accounts can do everything else but cannot open this page. */
@@ -52,6 +53,7 @@ function Settings() {
       {tab === 'database' && <ClearDatabase toast={toast} />}
       {tab === 'api' && <DataApi toast={toast} />}
       {tab === 'maint' && <Maintenance toast={toast} />}
+      {tab === 'look' && <LookSettings toast={toast} />}
     </main>
   );
 }
@@ -282,6 +284,51 @@ function ReportRules({ toast }: { toast: (m: string) => void }) {
 }
 
 /** Time setup: targets and how the Plant summary counts time. */
+/** v224: the monthly Sri Lanka theme — on / off for everyone, and a preview of any month (only on this screen, nothing saved) */
+function LookSettings({ toast }: { toast: (m: string) => void }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  const [prev, setPrev] = useState(0);
+  useEffect(() => { api<{ settings: SystemSettings }>('/api/settings').then((r) => setOn(r.settings.seasonTheme === true)).catch((e) => setErr(e instanceof Error ? e.message : 'Could not load.')); }, []);
+  // leaving the page ends a preview (only on leaving — not while choosing another month)
+  const live = useRef({ prev: 0, on: false });
+  live.current = { prev, on: on === true };
+  useEffect(() => () => { if (live.current.prev) applySeason(live.current.on); }, []);
+  const save = async (v: boolean) => {
+    const was = on === true;
+    setOn(v); setBusy(true); setErr('');
+    try {
+      const r = await api<{ settings: SystemSettings }>('/api/settings', { method: 'POST', body: { seasonTheme: v } });
+      const ok = r.settings.seasonTheme === true;
+      if (ok !== v) throw new Error('The Worker did not keep this setting — upload the new worker.js (API 143) first.');
+      setOn(ok); setPrev(0); applySeason(ok);
+      toast(ok ? `Monthly theme on — ${seasonOf().name}` : 'Monthly theme off');
+    } catch (e) { setOn(was); setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setBusy(false); }
+  };
+  if (on === null) return <section className="card">{err ? <div className="notice bad">{err}</div> : <Loader />}</section>;
+  const now = seasonOf();
+  return (
+    <section className="card set-card">
+      <h2>Look</h2>
+      <div className="set-grid">
+        <label className="set-row">
+          <span><b>Monthly Sri Lanka theme</b><small>The colours change with the month — this month: <b>{now.mark} {now.name}</b> ({now.greet}). Everyone sees it. Only the colours change: no figure, rule or page.</small></span>
+          <input type="checkbox" checked={on} disabled={busy} onChange={(e) => void save(e.target.checked)} aria-label="Monthly Sri Lanka theme" />
+        </label>
+        <div className="set-row">
+          <span><b>Preview a month</b><small>Shows a month&apos;s theme on this screen only. Nothing is saved; it ends when you leave Settings.</small></span>
+          <select value={prev} onChange={(e) => { const m = Number(e.target.value); setPrev(m); applySeason(on, m || undefined); }} aria-label="Preview month">
+            <option value={0}>— none —</option>
+            {SEASONS.map((x) => <option key={x.id} value={x.month}>{new Date(2026, x.month - 1, 1).toLocaleString('en', { month: 'long' })} · {x.mark} {x.name}</option>)}
+          </select>
+        </div>
+      </div>
+      <div className="season-swatches" aria-hidden>{SEASONS.map((x) => <span key={x.id} data-season-sw={x.id} title={`${x.name} — ${x.greet}`}>{x.mark}<small>{new Date(2026, x.month - 1, 1).toLocaleString('en', { month: 'short' })}</small></span>)}</div>
+      {err && <div className="notice bad">{err}</div>}
+    </section>
+  );
+}
+
 function TimeSetup({ toast }: { toast: (m: string) => void }) {
   const [s, setS] = useState<SystemSettings | null>(null);
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('');

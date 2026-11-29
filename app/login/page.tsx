@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { applySeason, seasonCached } from '@/lib/season';
 import { useRouter } from 'next/navigation';
 import { APP_VERSION, api, ApiError, clearSession, DIV_NAME, getDiv, getSession, saveSession, setDiv, userDivs, type Div, type MaintInfo, type User } from '@/lib/api';
 import { Credit, Logo } from '@/components/Brand';
@@ -14,6 +15,8 @@ export default function LoginPage() {
   // the system to open: MAS Active or MAS Kreeda (remembered on this device)
   const [div, setD] = useState<Div>('active');
   useEffect(() => { setD(getDiv()); }, []);
+  // v224: the monthly theme as last seen on this device
+  useEffect(() => { applySeason(seasonCached()); }, []);
   // v167: down for maintenance — the notice, and the maintenance password (the Admin signs in without it)
   const [maint, setMaint] = useState<MaintInfo | null>(null);
   const [mpw, setMpw] = useState('');

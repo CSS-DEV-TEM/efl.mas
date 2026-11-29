@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import { api } from '@/lib/api';
 import { fmt, type Line } from '@/lib/calc';
@@ -72,6 +73,13 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
   const pickView = (v: 'simple' | 'full') => { setView(v); try { localStorage.setItem('psum-view', v); } catch { /* only a convenience */ } };
   // v203: complete the balance of a row by hand — Block / QI / Dispatched / Shortage (the balance goes to that category, the row's balance becomes 0)
   const [done, setDone] = useState<{ r: PlantRow; k: DashKpi } | null>(null);
+  // v224: the lines to complete — each open line can be ticked on its own (all, only the Can re-pick lines, or by hand)
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const refOf = (l: Line) => `${l.week}|${l.key}|${l.date ?? ''}`;
+  const openDone = (r: PlantRow, k: DashKpi, onlyRe = false) => {
+    setSel(new Set(k.rp.open.filter((x) => !onlyRe || k.rp.reRefs.has(refOf(x.l))).map((x) => refOf(x.l))));
+    setDoneCat(''); setDone({ r, k });
+  };
   const [doneCat, setDoneCat] = useState<BalCat | ''>('');
   const [doneBusy, setDoneBusy] = useState(false);
   const byRid = <T extends { l: Line }>(xs: T[]) => { const m = new Map<string, T[]>(); for (const x of xs) m.set(x.l.week, [...(m.get(x.l.week) || []), x]); return m; };
@@ -79,9 +87,12 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
     if (!done || !doneCat) return;
     setDoneBusy(true);
     try {
-      const groups = byRid(done.k.rp.open);
+      const pick = done.k.rp.open.filter((x) => sel.has(refOf(x.l)));
+      if (!pick.length) return;
+      const groups = byRid(pick);
       for (const [rid, xs] of Array.from(groups.entries())) await api('/api/repick', { method: 'POST', body: { action: 'close', rid, cat: doneCat, lines: xs.map((x) => ({ key: x.l.key, date: x.l.date ?? '', qty: Math.round(x.bal * 1000) / 1000, plant: x.l.plant ?? null })) } });
-      onSaved(`${done.r.name}: balance ${fmt(done.k.rp.balance, 2)} of ${done.k.rp.open.length} line${done.k.rp.open.length === 1 ? '' : 's'} completed as ${catLabel(doneCat)}`);
+      const q = pick.reduce((t, x) => t + x.bal, 0);
+      onSaved(`${done.r.name}: balance ${fmt(q, 2)} of ${pick.length} line${pick.length === 1 ? '' : 's'} completed as ${catLabel(doneCat)}`);
       setDone(null); setDoneCat(''); onRepick?.();
     } catch (e) { onSaved(e instanceof Error ? e.message : 'Could not complete the balance.'); }
     finally { setDoneBusy(false); }
@@ -157,7 +168,7 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
         <td className="pname fz2">{r.name}{!isTotal && !r.name.startsWith(r.plantCode) && <small>{r.plantCode}</small>}{!isTotal && k && k.rp.jobs.length > 0 && <small className="psum-job">JOB {k.rp.jobs.join(', ')}</small>}</td>
         {COLS.map((g, gi) => g.subs.map((sub, si) => { const cl = k ? sub.get(k, r) : { v: null }; return <td key={`${gi}.${si}`} className={`n ${si === 0 ? 'g0' : ''} ${cl.cls || ''}${fl(r.code, g.card + sub.h)}`} title={cl.title}>{show(cl)}</td>; }))}
         {kpi && <td className="g0 psum-act">{!isTotal && k && canEdit && <>
-          {k.rp.open.length > 0 && <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); setDone({ r, k }); }} title="Complete the balance of this row by hand: Block, QI, Dispatched or Shortage">✓ Complete</button>}
+          {k.rp.open.length > 0 && <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); openDone(r, k); }} title="Complete the balance of this row by hand: Block, QI, Dispatched or Shortage">✓ Complete</button>}
           {k.rp.closedN > 0 && <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); void reopen(r, k); }} title="Undo: the completed balance of this row is open again">↶ Undo</button>}
         </>}</td>}
       </tr>
@@ -191,7 +202,9 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
           <div className="ps-name"><b>{isTotal ? 'All plants' : r.name}</b>{(() => { const u = uidsOf(r.lines); const t = [isTotal ? '' : r.responsible, u.length ? `Pick ID ${u.join(', ')}` : '', !isTotal && k.rp.jobs.length ? `JOB ${k.rp.jobs.join(', ')}` : ''].filter(Boolean).join(' · '); return t ? <small>{t}</small> : null; })()}</div>
           <div className="ps-pct" title="Dispatched of the Plan UR"><b>{pct}%</b><small>sent</small></div>
         </header>
-        <div className="ps-chips">{chips.map((x) => <span key={x.t} className={`ps-chip ${x.c}`} title={x.tip}>{x.t}</span>)}</div>
+        <div className="ps-chips">{chips.map((x) => x.t === 'Can re-pick' && canEdit && k.rp.open.length
+          ? <button key={x.t} type="button" className={`ps-chip ${x.c} ps-chip-btn`} title={`${x.tip} — or complete these lines one by one`} onClick={(e) => { e.stopPropagation(); openDone(r, k, true); }}>{x.t} · {k.rp.reLines} ✓</button>
+          : <span key={x.t} className={`ps-chip ${x.c}`} title={x.tip}>{x.t}</span>)}</div>
         <div className="ps-bar" role="img" aria-label={`Plan ${fmt(plan, 2)}: dispatched ${fmt(dOk, 2)}, picked not yet dispatched ${fmt(pOnly, 2)}, UR ready ${fmt(urLeft, 2)}, no UR ${fmt(noUr, 2)}`}>
           <i className="d" style={{ width: pc(dOk) }} /><i className="p" style={{ width: pc(pOnly) }} /><i className="u" style={{ width: pc(urLeft) }} /><i className="n" style={{ width: pc(noUr) }} />
         </div>
@@ -209,7 +222,7 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
         </div>
         {!isTotal && canEdit && (k.rp.open.length > 0 || k.rp.closedN > 0) && (
           <footer onClick={(e) => e.stopPropagation()}>
-            {k.rp.open.length > 0 && <button type="button" className="btn sm" onClick={() => setDone({ r, k })} title="Complete the balance by hand: Block, QI, Dispatched or Shortage">✓ Complete balance</button>}
+            {k.rp.open.length > 0 && <button type="button" className="btn sm" onClick={() => openDone(r, k)} title="Complete the balance by hand: Block, QI, Dispatched or Shortage">✓ Complete balance</button>}
             {k.rp.closedN > 0 && <button type="button" className="btn sm" onClick={() => void reopen(r, k)}>↶ Undo</button>}
           </footer>
         )}
@@ -265,24 +278,44 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
           <tbody>{s.rows.map((r) => row(r))}</tbody>
           <tfoot>{row(s.total, true)}</tfoot>
         </table>
-        {done && (
+      </div>
+      {done && typeof document !== 'undefined' && createPortal(
           <div className="bal-back" role="dialog" aria-modal="true" aria-labelledby="bal-title" onClick={() => !doneBusy && setDone(null)}>
             <div className="bal-dlg card" onClick={(e) => e.stopPropagation()}>
               <h3 id="bal-title">Complete balance · {done.r.name}</h3>
-              <p className="muted small">Balance <b>{fmt(done.k.rp.balance, 2)}</b> of {done.k.rp.open.length} open line{done.k.rp.open.length === 1 ? '' : 's'} (plan QTY − dispatched). It is added to the category you choose and the balance becomes 0. Undo opens it again.</p>
-              <div className="bal-cats" role="radiogroup" aria-label="Category">
-                {BAL_CATS.map((c) => <label key={c.v} className={doneCat === c.v ? 'on' : ''}><input type="radio" name="balcat" value={c.v} checked={doneCat === c.v} onChange={() => setDoneCat(c.v)} />{c.label}</label>)}
-              </div>
-              <div className="bal-lines">{done.k.rp.open.slice(0, 40).map((x) => <div key={`${x.l.week}|${x.l.key}|${x.l.date ?? ''}`}><span className="mono">{x.l.so} / {x.l.li}</span><span className="mono muted">{x.l.item}</span><b>{fmt(x.bal, 2)}</b></div>)}
-                {done.k.rp.open.length > 40 && <div className="muted small">… and {done.k.rp.open.length - 40} more</div>}</div>
+              {(() => {
+                const isRe = (x: { l: Line }) => done.k.rp.reRefs.has(refOf(x.l));
+                // the Can re-pick lines first
+                const all = [...done.k.rp.open].sort((a, b) => Number(isRe(b)) - Number(isRe(a))), re = all.filter(isRe);
+                const chosen = all.filter((x) => sel.has(refOf(x.l))), q = chosen.reduce((t, x) => t + x.bal, 0);
+                const flip = (ref: string) => setSel((m) => { const n = new Set(m); if (n.has(ref)) n.delete(ref); else n.add(ref); return n; });
+                return <>
+                  <p className="muted small">Tick the lines to complete. Their balance (plan QTY − dispatched) goes to the category you choose and becomes 0. Undo opens it again. <b>Can re-pick</b> lines have new UR since the first pick.</p>
+                  <div className="bal-cats" role="radiogroup" aria-label="Category">
+                    {BAL_CATS.map((c) => <label key={c.v} className={doneCat === c.v ? 'on' : ''}><input type="radio" name="balcat" value={c.v} checked={doneCat === c.v} onChange={() => setDoneCat(c.v)} />{c.label}</label>)}
+                  </div>
+                  <div className="bal-pick">
+                    <button type="button" className="btn sm" onClick={() => setSel(new Set(all.map((x) => refOf(x.l))))}>All · {all.length}</button>
+                    {re.length > 0 && <button type="button" className="btn sm" onClick={() => setSel(new Set(re.map((x) => refOf(x.l))))}>Can re-pick only · {re.length}</button>}
+                    <button type="button" className="btn sm" onClick={() => setSel(new Set())}>None</button>
+                    <span className="muted small">{chosen.length} of {all.length} lines · <b>{fmt(q, 2)}</b></span>
+                  </div>
+                  <div className="bal-lines bal-sel">{all.map((x) => { const ref = refOf(x.l), isRe = done.k.rp.reRefs.has(ref); return (
+                    <label key={ref} className={sel.has(ref) ? 'on' : ''}>
+                      <input type="checkbox" checked={sel.has(ref)} onChange={() => flip(ref)} />
+                      <span className="mono">{x.l.so} / {x.l.li}</span><span className="mono muted">{x.l.item}</span>
+                      {isRe ? <span className="ps-chip info">Can re-pick</span> : <span />}
+                      <b>{fmt(x.bal, 2)}</b>
+                    </label>); })}</div>
+                </>;
+              })()}
               <div className="bal-acts">
                 <button type="button" className="btn" onClick={() => setDone(null)} disabled={doneBusy}>Cancel</button>
-                <button type="button" className="btn primary" onClick={() => void complete()} disabled={!doneCat || doneBusy}>{doneBusy ? 'Saving…' : `Complete as ${doneCat ? catLabel(doneCat) : '…'}`}</button>
+                <button type="button" className="btn primary" onClick={() => void complete()} disabled={!doneCat || doneBusy || !sel.size}>{doneBusy ? 'Saving…' : `Complete ${sel.size} line${sel.size === 1 ? '' : 's'} as ${doneCat ? catLabel(doneCat) : '…'}`}</button>
               </div>
             </div>
           </div>
-        )}
-      </div>
+        , document.body)}
       <datalist id="target-opts"><option value="9:00 AM" /><option value="10:00 AM" /><option value="1:00 PM" /><option value="Weekly" /></datalist>
       {setup && <PlantSetup rows={rows} plants={plants} onClose={() => setSetup(false)} onSaved={(m) => { setSetup(false); onSaved(m); }} />}
     </section>

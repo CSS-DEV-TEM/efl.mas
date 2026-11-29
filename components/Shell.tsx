@@ -14,6 +14,7 @@ import { Credit, Logo } from '@/components/Brand';
 import TableFilters from '@/components/TableFilters';
 import { CommandSearch, ICON, Icon, SideNav, isOn, type NavItem } from '@/components/SideNav';
 import AskHost from '@/components/AskHost';
+import { applySeason, seasonCached, seasonOf, type Season } from '@/lib/season';
 
 interface Ctx {
   user: User;
@@ -101,6 +102,18 @@ export default function Shell({ children, admin, allowGuest }: { children: React
   // warn when the website was updated but the Cloudflare Worker was not
   const [oldApi, setOldApi] = useState<number | null>(null);
   const [apiV, setApiV] = useState<number | null>(null);
+  // v224: the monthly Sri Lanka theme — the system setting (admin, Settings); the last one seen is kept on the device
+  const [season, setSeason] = useState<Season | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => { const d = (e as CustomEvent<{ on: boolean; preview?: number }>).detail; setSeason(d?.on ? seasonOf(d.preview) : null); };
+    window.addEventListener('mas-season', on);
+    applySeason(seasonCached());
+    return () => window.removeEventListener('mas-season', on);
+  }, []);
+  useEffect(() => {
+    if (!user || guest) return;
+    api<{ settings: { seasonTheme?: boolean } }>('/api/settings').then((r) => applySeason(r.settings.seasonTheme === true)).catch(() => {});
+  }, [user, guest]);
   useEffect(() => {
     if (!user || guest) return;
     api<{ version?: number }>('/api/health').then((h) => { setApiV(h.version ?? null); setOldApi((h.version ?? 0) < NEEDS_API ? h.version ?? 0 : null); }).catch(() => {});
@@ -206,6 +219,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
     { href: '/upload/', label: 'Uploads', hint: 'ZMMBE Korber ZINSR ZROLLMGT reports' },
     { href: '/dispatch/', label: 'Pick & Dispatch', hint: 'pick workspace packing list history' },
     { href: '/data/', label: 'Data', hint: 'tables' },
+    { href: '/remark-report/', label: 'Remark report', hint: 'remarks plan picked auto manual excel date range' },
     { href: '/inventory/', label: 'Inventory', hint: 'SAP Korber reconciliation' },
     { href: '/plan-check/', label: 'Plan Check', hint: 'sent check pick diagnosis' },
     ...(user.role === 'admin' ? [{ href: '/settings/', label: 'Settings', hint: 'users backup' }] : []),
@@ -217,6 +231,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
   return (
     <ShellCtx.Provider value={{ user, guest, live: state, online, subscribe, toast }}>
       {netBusy && <div className="net-bar" role="progressbar" aria-label="Loading" />}
+      {season && <><div className="season-strip" aria-hidden /><div className="season-deco" aria-hidden>{season.mark}</div></>}
       <TableFilters />
       <div className={`app${sideMin ? ' side-min' : ''}${sideOpen ? ' side-open' : ''}`}>
         <aside className="side" aria-label="Main menu">
@@ -247,6 +262,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
               <button type="button" className="side-burger" onClick={() => setSideOpen(true)} aria-label="Open the menu"><Icon d={ICON.menu} size={20} /></button>
               <nav className="crumb" aria-label="You are here"><span>{DIV_NAME[div]}</span><Icon d={ICON.chev} size={13} /><b>{here}</b></nav>
               <span className="ver-badge" title={`Website ${APP_VERSION}${apiV ? ` · Worker API ${apiV}` : ''}`}>{APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span>
+              {season && <span className="season-chip" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
               <CommandSearch items={nav} />
               <div className="bar-right">
                 {!guest && user.role !== 'viewer' && <Link className="btn primary sm new-btn" href="/upload/"><Icon d={ICON.plus} size={16} />Upload</Link>}

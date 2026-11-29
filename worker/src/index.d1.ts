@@ -731,7 +731,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 142; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 143; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1190,6 +1190,8 @@ interface Settings {
   blockLocs: { wh: string; loc: string; note?: string }[];
   /** v170: manual pick blocked for a while (Pick all matched still works); until = ISO time it ends by itself (null = until turned off) */
   manualBlock?: { on: boolean; until: string | null; msg: string; boss: boolean; by?: string; at?: string };
+  /** v224 (API 143): the monthly Sri Lanka theme of the website, for everyone (look only) */
+  seasonTheme?: boolean;
 }
 /** v170: why a manual pick is not allowed now (null = allowed). boss: Admin / Head may still pick by hand when the block says so */
 function manualBlockWhy(rules: Settings, s: Session): string | null {
@@ -7121,6 +7123,7 @@ export default {
             pickBinMode: b.pickBinMode === undefined ? (cur.pickBinMode ?? 'only') : (b.pickBinMode === 'except' ? 'except' : 'only'),
             pickBinExcept: b.pickBinExcept === undefined ? (cur.pickBinExcept ?? 'FIXED') : String(b.pickBinExcept).toUpperCase().split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean).slice(0, 20).join(', '),
             zrollNeedsZinsr: b.zrollNeedsZinsr === undefined ? cur.zrollNeedsZinsr !== false : !!b.zrollNeedsZinsr,
+            seasonTheme: b.seasonTheme === undefined ? cur.seasonTheme === true : !!b.seasonTheme,
             blockLocs: b.blockLocs === undefined ? (cur.blockLocs || []) : blockLocList(b.blockLocs),
             manualBlock: b.manualBlock === undefined ? cur.manualBlock : (() => {
               const m = b.manualBlock as Partial<NonNullable<Settings['manualBlock']>>;
