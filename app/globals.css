@@ -2374,3 +2374,39 @@ html[data-season] .login-wrap .login-bg { opacity: .25; }
 .hk-kpis b { font-size: 15px; overflow-wrap: anywhere; }
 .hk-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 @media (max-width: 640px) { .hk-head { flex-direction: column; } }
+/* v232: Email auto */
+.ea-page .page-head { gap: 16px; }
+.ea-on { border-color: var(--ok) !important; color: var(--ok) !important; background: var(--ok-soft) !important; }
+.ea-list { display: grid; gap: 10px; }
+.ea-mail { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: grid; gap: 6px; background: var(--panel); }
+.ea-mail.s-error { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+.ea-mail.s-done { border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.ea-mail header { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.ea-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.ea-files .chip { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); }
+.ea-files .ea-pl { border-color: var(--ok); }
+.ea-link { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ea-log { margin: 4px 0 0; padding-left: 20px; font-size: 12.5px; color: var(--ink-2); display: grid; gap: 2px; }
+.ea-run { border-color: var(--accent); }
+.ea-steps { margin: 6px 0 12px; padding-left: 20px; display: grid; gap: 3px; }
+.ea-script { display: grid; gap: 8px; margin-top: 10px; }
+.ea-script textarea { width: 100%; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; min-height: 260px; }
+.ea-mail > .btn { justify-self: start; }
+/* v233: Email auto — plan report / confirm */
+.ea-files .ea-rep { border-color: var(--accent); }
+.ea-pick { display: inline-flex; gap: 6px; align-items: baseline; margin-right: 14px; }
+.ea-acts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ea-mail.s-confirm { border-color: color-mix(in srgb, var(--warn, #d97706) 45%, var(--line)); }
+/* v234: Email guide */
+.mg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-bottom: 16px; }
+.mg-card h2 { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; font-size: 1.05rem; }
+.mg-card h2 small { font-size: 12px; font-weight: 500; }
+.mg-card dl { display: grid; grid-template-columns: 92px 1fr; gap: 6px 10px; margin: 8px 0; font-size: 13.5px; }
+.mg-card dt { color: var(--ink-2); font-weight: 600; }
+.mg-card dd { margin: 0; }
+.mg-card code, .mg-page code { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+@media (max-width: 520px) { .mg-card dl { grid-template-columns: 1fr; } }
+/* v235: Email auto — confirm here */
+.ea-form { padding: 8px 10px; border: 1px dashed var(--line); border-radius: 12px; }
+.ea-form label { display: inline-flex; gap: 6px; align-items: center; }
+.ea-form select, .ea-form input[type=date] { min-height: 30px; }

@@ -189,6 +189,10 @@ const BASE_SCHEMA = [
   'CREATE TABLE IF NOT EXISTS pick_round (rid TEXT PRIMARY KEY, day TEXT NOT NULL, plant TEXT, round INTEGER NOT NULL, created_by TEXT, created_at TEXT, note TEXT)',
   // v195 (API 131): the JOB ID of a Pick, Pick all matched runs, the UR of the first run, balances completed by hand
   'CREATE TABLE IF NOT EXISTS pick_job (rid TEXT PRIMARY KEY, job_id TEXT, by_user TEXT, at TEXT)',
+  // schema 47 (v232): Email auto — mails with plans / reports sent in by the Gmail script, their files, the Packing List made
+  'CREATE TABLE IF NOT EXISTS inbox_mail (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, msg_id TEXT UNIQUE, thread_id TEXT, from_addr TEXT, subject TEXT, status TEXT NOT NULL DEFAULT \'new\', rid TEXT, note TEXT, pl_token TEXT, reply_at TEXT, by_user TEXT, upd_at TEXT, opts TEXT)',
+  'CREATE TABLE IF NOT EXISTS inbox_file (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id INTEGER NOT NULL, name TEXT, mime TEXT, size INTEGER, parts INTEGER NOT NULL, kind TEXT)',
+  'CREATE TABLE IF NOT EXISTS inbox_part (file_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file_id, n))',
   // schema 46 (v226): notifications (a plan uploaded from the MAS Plan Portal) and how far each user has read
   'CREATE TABLE IF NOT EXISTS notify (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, rid TEXT)',
   'CREATE TABLE IF NOT EXISTS notify_read (username TEXT PRIMARY KEY, last_id INTEGER NOT NULL DEFAULT 0, at TEXT)',
@@ -284,7 +288,7 @@ const BASE_SCHEMA = [
 ];
 /** per system (each has its own database) */
 const schemaDone = new Set<string>();
-const SCHEMA_V = '46';
+const SCHEMA_V = '48';
 async function ensureSchema(env: Env) {
   const dk = env.DIV || 'active';
   if (schemaDone.has(dk) || !env.DB) return;
@@ -565,12 +569,17 @@ async function ensureSchema(env: Env) {
   // schema 43: JOB ID, Pick all matched runs, first UR, balances completed by hand
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pick_job (rid TEXT PRIMARY KEY, job_id TEXT, by_user TEXT, at TEXT)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS inbox_mail (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, msg_id TEXT UNIQUE, thread_id TEXT, from_addr TEXT, subject TEXT, status TEXT NOT NULL DEFAULT \'new\', rid TEXT, note TEXT, pl_token TEXT, reply_at TEXT, by_user TEXT, upd_at TEXT)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS inbox_file (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id INTEGER NOT NULL, name TEXT, mime TEXT, size INTEGER, parts INTEGER NOT NULL, kind TEXT)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS inbox_part (file_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file_id, n))'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS notify (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, rid TEXT)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS notify_read (username TEXT PRIMARY KEY, last_id INTEGER NOT NULL DEFAULT 0, at TEXT)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pick_run (rid TEXT NOT NULL, n INTEGER NOT NULL, started_at TEXT NOT NULL, by_user TEXT, PRIMARY KEY (rid, n))'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`),
   ]);
+  // schema 48 (v235): Email auto — the mail's choices (system, plant, day, Normal / Offsite, cut roll tally) and its questions
+  try { await env.DB.prepare('ALTER TABLE inbox_mail ADD COLUMN opts TEXT').run(); } catch { /* already there */ }
   await env.DB.prepare("INSERT INTO config (k, v) VALUES ('schema_v', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(SCHEMA_V).run();
   schemaDone.add(dk);
 }
@@ -750,7 +759,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 149; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 154; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1393,8 +1402,8 @@ async function cached<T>(env: Env, k: string, make: () => Promise<T>): Promise<T
  * Never in a backup: the users and their passwords, the login key and the database link (config).
  */
 // the original Excel files are not in a backup (they are big; the reports' data is)
-const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part']);
-const CONFIG_SECRET = "k IN ('jwt_secret', 'database_url', 'schema_v', 'rev', 'unlock_pw', 'maint', 'maint_pw') OR k LIKE 'c\\_%' ESCAPE '\\'";
+const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part', 'inbox_mail', 'inbox_file', 'inbox_part']);
+const CONFIG_SECRET = "k IN ('jwt_secret', 'database_url', 'schema_v', 'rev', 'unlock_pw', 'maint', 'maint_pw', 'inbox_key') OR k LIKE 'c\\_%' ESCAPE '\\'";
 async function backupTables(env: Env) {
   const t = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' ORDER BY name").all<{ name: string }>()).results;
   return t.map((x) => x.name).filter((n) => !BACKUP_SKIP.has(n) && /^[a-z_][a-z0-9_]*$/i.test(n));
@@ -5087,6 +5096,496 @@ async function bumpWrev(db: D1Database) {
 }
 
 
+
+/* ---------------------------------------------------------------- v232 (API 150): Email auto
+ * A Google Apps Script in the planner's Gmail sends each labelled mail here (POST /api/inbox/mail with the Email auto key);
+ * the system's "Email auto" page (open on an office PC) takes each new mail: makes the Pick of the plan's plant and day,
+ * uploads the plan and the reports, runs Pick all matched (the same code as the button) and makes the Packing List, which is
+ * kept here; the script then replies to the mail with the Packing List (GET /api/inbox/outbox → /api/inbox/pldata → /sent),
+ * and a share link (/pl/?t=…) opens it for anyone signed in to the system.
+ * The key: Settings → Email auto (Admin); only its SHA-256 is kept (config inbox_key, not in backups).
+ */
+const INBOX_PART = 700_000; // characters of base64 in one row
+async function inboxKeyOk(env: Env, req: Request): Promise<void> {
+  const k = (req.headers.get('X-Inbox-Key') || '').trim();
+  if (!/^mib_[A-Za-z0-9]{20,}$/.test(k)) throw new HttpError(401, 'Email auto key needed (X-Inbox-Key) — Settings → Email auto.');
+  const row = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_key'").first<{ v: string }>();
+  let h = ''; try { h = row ? (JSON.parse(row.v) as { hash: string }).hash : ''; } catch { h = ''; }
+  if (!h || h !== (await sha256hex(k))) throw new HttpError(401, 'This Email auto key is not right (made again or removed in Settings → Email auto).');
+}
+async function inboxPut(env: Env, mailId: number, f: { name?: unknown; mime?: unknown; b64?: unknown }, kind: string | null) {
+  const b64 = String(f.b64 ?? '').replace(/\s+/g, '');
+  if (!b64 || !/^[A-Za-z0-9+/=]+$/.test(b64)) throw new HttpError(400, 'A file is empty or not base64.');
+  const parts = Math.ceil(b64.length / INBOX_PART);
+  const size = Math.floor(b64.length * 3 / 4);
+  const r = await env.DB.prepare('INSERT INTO inbox_file (mail_id, name, mime, size, parts, kind) VALUES (?,?,?,?,?,?)').bind(mailId, String(f.name ?? 'file').slice(0, 200), String(f.mime ?? '').slice(0, 120), size, parts, kind).run();
+  const fid = Number(r.meta.last_row_id);
+  for (let n = 0; n < parts; n += 4) {
+    const st = [] as D1PreparedStatement[];
+    for (let i = n; i < Math.min(parts, n + 4); i++) st.push(env.DB.prepare('INSERT INTO inbox_part (file_id, n, data) VALUES (?,?,?)').bind(fid, i, b64.slice(i * INBOX_PART, (i + 1) * INBOX_PART)));
+    await env.DB.batch(st);
+  }
+  return { id: fid, size, parts };
+}
+async function inboxB64(env: Env, fileId: number): Promise<string> {
+  const rs = (await env.DB.prepare('SELECT data FROM inbox_part WHERE file_id = ? ORDER BY n').bind(fileId).all<{ data: string }>()).results;
+  return rs.map((x) => x.data).join('');
+}
+/** the share link: the website address noted when the Admin made the Email auto key */
+let siteSeen = '';
+async function siteOf(env: Env, req: Request): Promise<string> {
+  const o = req.headers.get('Origin') || '';
+  if (o) return o;
+  if (siteSeen) return siteSeen;
+  try { const row = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_key'").first<{ v: string }>(); siteSeen = row ? String((JSON.parse(row.v) as { site?: string }).site ?? '') : ''; } catch { siteSeen = ''; }
+  return siteSeen;
+}
+const plLink = (site: string, t: string) => `${site}/pl/?t=${t}`;
+/** v235: Email auto keeps its mails in MAS Active's database (one Gmail script for both systems); a mail's Pick is in the
+ *  system the mail chose (opts.div) */
+type InboxDiv = 'active' | 'kreeda';
+const inboxEnv = (env: Env, d?: string | null): Env => (d === 'kreeda' && env.DB_KREEDA ? { ...env, DB: env.DB_KREEDA, DIV: 'kreeda' } : { ...env, DB: env.MAIN ?? env.DB, DIV: 'active' });
+type InboxOpts = {
+  stage?: 'check' | 'confirm'; div?: InboxDiv; plant?: string | null; day?: string | null; detected?: { div: InboxDiv; plant: string | null };
+  plants?: Partial<Record<InboxDiv, { code: string; name: string | null }[]>>; usedOnly?: boolean;
+  kind?: 'normal' | 'offsite'; tally?: boolean; allowOffsite?: boolean; kindDefault?: 'normal' | 'offsite';
+  ask?: string; err?: string | null; reply?: string | null;
+};
+const optsOf = (v: unknown): InboxOpts => { try { return v ? JSON.parse(String(v)) as InboxOpts : {}; } catch { return {}; } };
+/** the Pick IDs of a mail's Picks — in the mail's system */
+async function inboxPicks(env: Env, rows: Row[]) {
+  const out = new Map<number, { rid: string; pick_id: string | null }[]>();
+  for (const d of ['active', 'kreeda'] as InboxDiv[]) {
+    const mine = rows.filter((m) => (optsOf(m.opts).div ?? 'active') === d && m.rid);
+    const rids = Array.from(new Set(mine.flatMap((m) => String(m.rid).split(',').filter(Boolean))));
+    if (!rids.length || (d === 'kreeda' && !env.DB_KREEDA)) continue;
+    const uids = await ensureUids(inboxEnv(env, d), rids);
+    for (const m of mine) out.set(Number(m.id), String(m.rid).split(',').filter(Boolean).map((r) => ({ rid: r, pick_id: uids.get(r) ?? null })));
+  }
+  return (m: Row) => out.get(Number(m.id)) ?? [];
+}
+/** v234: the Pick of a Pick ID in a mail subject — in MAS Active or MAS Kreeda (null: none) */
+async function inboxRidOf(env: Env, subject: string): Promise<{ rid: string; div: InboxDiv } | null> {
+  const m = /\bPK-\d{6}-\d{3,6}\b/i.exec(subject);
+  if (!m) return null;
+  for (const d of ['active', 'kreeda'] as InboxDiv[]) {
+    if (d === 'kreeda' && !env.DB_KREEDA) continue;
+    const r = await inboxEnv(env, d).DB.prepare('SELECT rid FROM pick_uid WHERE upper(uid) = ?').bind(m[0].toUpperCase()).first<{ rid: string }>();
+    if (r) return { rid: String(r.rid), div: d };
+  }
+  return null;
+}
+
+/** v236: what a mail can ask for — the first line of a reply (or the subject of a new mail) */
+const INBOX_MENU = (o: { pick?: boolean; ask?: string | null } = {}) => [
+  '',
+  '— You can reply with (the first line of your reply; reply all) —',
+  ...(o.pick ? [
+    '  STATUS                 this Pick: reports, lines, picked, balance',
+    '  PLAN                   its plan lines (CSV — opens in Excel)',
+    '  REPORT                 its plan report (CSV)',
+    '  PICKS                  its picks: pallets, lots, QTY (CSV)',
+    '  PL                     its Packing List (Excel)',
+    '  DELETE                 delete this Pick',
+  ] : [
+    '  STATUS PK-261201-0008  a Pick (its Pick ID) — also PLAN / REPORT / PICKS / PL PK-…',
+  ]),
+  '  DAY 25.11.2026         the Picks of a day (add KREEDA for MAS Kreeda)',
+  '  SO 2000368441 LI 10    one SO line: plan, picked, balance',
+  '  PLANTS                 the plants of MAS Active and MAS Kreeda',
+  '  HELP                   the Email guide (every task)',
+].join('\n');
+const INBOX_GUIDE = [
+  'MAS Email auto — Email guide (summary)',
+  '',
+  '1. NEW PICK — new mail, subject e.g. "PLAN Contourline 25.11.2026", attach the plan + ZMMBE + ZINSR + Korber Inventory + ZROLLMGT',
+  '   (ZCOMENT / ZMM_TRR optional) — Excel files or one .zip. One plant per mail.',
+  '   → a reply-all asks: MAS Active or MAS Kreeda, and which plant (both lists are in it). Reply OK, or ACTIVE <plant> / KREEDA <plant>.',
+  '2. MISSING REPORTS — reply all to the Email auto mail with the files (or a new mail with REPORTS PK-… in the subject).',
+  '3. CHANGE THE PLAN — reply all with the new plan: the plan is replaced, a new plan report comes.',
+  '4. RUN THE PICK — the plan report mail asks: reply OK (the default), OK NORMAL TALLY, OK NORMAL NO TALLY or OK OFFSITE.',
+  '   → Pick all matched runs; a reply-all brings the Packing List and its share link (sign in to open it).',
+  '5. DELETE THE PICK — reply DELETE (or a new mail "DELETE PK-…"). Cannot be undone; the Email auto PC must be Admin / Head.',
+  '6. MANUAL PICK — subject "MANUAL PICK …", attach the Korber file of only the pallets picked (Actual Qty = QTY taken).',
+  '7. PACKING LIST made outside — attach it to any mail: its pallets are saved as picked (never twice).',
+  '8. ASK FOR DATA — STATUS, PLAN, REPORT, PICKS, PL (of the thread\'s Pick or a PK-… ID), DAY <date>, SO <so> LI <li>, PLANTS, HELP.',
+  '',
+  'Gmail filter: subject PLAN OR REPORTS OR PK OR "MANUAL PICK" OR PL OR HELP OR STATUS OR DAY OR SO → label MAS-AUTO.',
+  'Every reply goes to everyone on the mail. The Email auto page must be open on the office PC. The script runs every 5 minutes.',
+  'Real SO / stock data: internal use only.',
+].join('\n');
+const b64Bytes = (u: Uint8Array) => { let x = ''; for (let i = 0; i < u.length; i += 0x8000) x += String.fromCharCode(...Array.from(u.subarray(i, i + 0x8000))); return btoa(x); };
+/** a CSV (Excel opens it; the BOM keeps the text UTF-8) as a mail file */
+const csvFile = (name: string, head: string[], rows: Row[]) => ({ name: `${name}.csv`, mime: 'text/csv', b64: b64Bytes(enc.encode('﻿' + csvOf(head, rows))) });
+const dateIn = (t: string): string | null => {
+  let m = /\b(\d{4})-(\d{2})-(\d{2})\b/.exec(t); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = /\b(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\b/.exec(t);
+  if (!m) return /\bTODAY\b/i.test(t) ? new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) : null;
+  const y = m[3] ? (m[3].length === 2 ? '20' + m[3] : m[3]) : new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 4);
+  const d = `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return Number.isNaN(Date.parse(d)) ? null : d;
+};
+type InboxAnswer = { title: string; text: string; files: { name: string; mime: string; b64: string }[] };
+/** v236: a data question by mail → the answer (null: not a question) */
+async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div: InboxDiv }): Promise<InboxAnswer | null> {
+  const t = text.trim().replace(/^(re|fw|fwd)\s*:\s*/gi, '').trim();
+  const w = (/^[A-Za-z?]+/.exec(t)?.[0] ?? '').toUpperCase();
+  const cmd = ({ HELP: 'HELP', GUIDE: 'HELP', MENU: 'HELP', '?': 'HELP', STATUS: 'STATUS', PLAN: 'PLAN', REPORT: 'REPORT', PICKS: 'PICKS', PL: 'PL', DAY: 'DAY', SO: 'SO', PLANTS: 'PLANTS' } as Record<string, string>)[w];
+  if (!cmd) return null;
+  const up = ` ${t.toUpperCase()} `;
+  const divAsked: InboxDiv | null = up.includes(' KREEDA ') ? 'kreeda' : up.includes(' ACTIVE ') ? 'active' : null;
+  const SYS = (d: InboxDiv) => (d === 'kreeda' ? 'MAS Kreeda' : 'MAS Active');
+  const tok = await signToken(env0, { u: 'email-auto', role: 'viewer', exp: Date.now() + 120e3 } as Session);
+  const call = async (d: InboxDiv, path: string, h: (e: Env, r: Request) => Promise<Response>) => {
+    const r = await h(inboxEnv(env0, d), new Request(`https://mail${path}`, { headers: { Authorization: `Bearer ${tok}` } }));
+    return (await r.json()) as Row;
+  };
+  if (cmd === 'HELP') return { title: 'Email guide', text: INBOX_GUIDE, files: [] };
+  if (cmd === 'PLANTS') {
+    const out: string[] = [];
+    for (const d of (divAsked ? [divAsked] : ['active', 'kreeda']) as InboxDiv[]) {
+      if (d === 'kreeda' && !env0.DB_KREEDA) continue;
+      const ps = (await inboxEnv(env0, d).DB.prepare('SELECT code, name FROM plant_info ORDER BY sort, code').all<Row>()).results;
+      out.push(`Plants in ${SYS(d)}: ${ps.map((p) => (p.name && String(p.name).toUpperCase().replace(/[^A-Z0-9]/g, '') !== String(p.code) ? `${p.code} (${p.name})` : p.code)).join(', ') || '(none)'}`);
+    }
+    return { title: 'Plants', text: out.join('\n'), files: [] };
+  }
+  if (cmd === 'DAY') {
+    const day = dateIn(t);
+    if (!day) return { title: 'DAY', text: 'Which day? e.g. DAY 25.11.2026 (add KREEDA for MAS Kreeda).', files: [] };
+    const d = divAsked ?? th.div;
+    const r = await call(d, `/api/rounds?day=${day}`, handleRounds) as { rounds?: Row[] };
+    const picked = new Map((await inboxEnv(env0, d).DB.prepare("SELECT week, COUNT(DISTINCT so || '|' || li || '|' || item) n, ROUND(SUM(qty), 3) q, COUNT(*) rolls FROM picks WHERE week LIKE ? || '~%' AND cancelled_at IS NULL GROUP BY week").bind(day).all<Row>()).results.map((x) => [String(x.week), x]));
+    const rs = r.rounds ?? [];
+    const lines = rs.map((x) => { const pk = picked.get(String(x.id)); return `  ${x.pick_uid ?? '—'}  ${x.plant ?? ''} Pick ${x.round} · ${x.lines ?? 0} lines · QTY ${x.qty ?? 0} · picked ${pk ? `${pk.n} lines, ${pk.rolls} rolls, QTY ${pk.q}` : 'nothing yet'} · reports: ${(x.reports as string[] | undefined)?.join(', ') || '—'}`; });
+    return { title: `Day ${day}`, text: `${SYS(d)} · ${day} — ${rs.length} Pick${rs.length === 1 ? '' : 's'}\n${lines.join('\n') || '  (no Pick that day)'}\n\nReply STATUS PK-… (or PLAN / PICKS / PL PK-…) for one of them.`, files: [] };
+  }
+  if (cmd === 'SO') {
+    const so = normId(/\bSO\s*[:#]?\s*([A-Z0-9]+)/i.exec(t)?.[1] ?? '');
+    const li = normId(/\bLI\s*[:#]?\s*(\d+)/i.exec(t)?.[1] ?? '') || null;
+    if (!so) return { title: 'SO', text: 'Which SO? e.g. SO 2000368441 LI 10', files: [] };
+    const out: string[] = []; const rows: Row[] = [];
+    for (const d of (divAsked ? [divAsked] : ['active', 'kreeda']) as InboxDiv[]) {
+      if (d === 'kreeda' && !env0.DB_KREEDA) continue;
+      const db = inboxEnv(env0, d).DB;
+      const plan = (await db.prepare('SELECT week, date, plant, so, li, item, qty FROM plan WHERE so = ?1 AND (?2 IS NULL OR li = ?2) ORDER BY date DESC, week DESC LIMIT 60').bind(so, li).all<Row>()).results;
+      const pk = new Map((await db.prepare('SELECT week, li, item, ROUND(SUM(qty), 3) q, COUNT(*) n FROM picks WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND cancelled_at IS NULL GROUP BY week, li, item').bind(so, li).all<Row>()).results.map((x) => [`${x.week}|${x.li}|${x.item}`, x]));
+      const uids = await ensureUids(inboxEnv(env0, d), plan.map((x) => String(x.week)));
+      for (const x of plan) {
+        const p = pk.get(`${x.week}|${x.li}|${x.item}`);
+        const row = { system: SYS(d), pick_id: uids.get(String(x.week)) ?? '', pick: x.week, date: x.date, plant: x.plant, so: x.so, li: x.li, item: x.item, qty: x.qty, picked: p ? p.q : 0, rolls: p ? p.n : 0, balance: Math.max(0, Math.round((Number(x.qty) - Number(p?.q ?? 0)) * 1000) / 1000) };
+        rows.push(row as Row);
+        out.push(`  ${row.pick_id || row.pick} · ${row.date} · ${row.plant} · LI ${row.li} · item ${row.item} · QTY ${row.qty} · picked ${row.picked} (${row.rolls} rolls) · balance ${row.balance}`);
+      }
+    }
+    return { title: `SO ${so}${li ? ' LI ' + li : ''}`, text: `SO ${so}${li ? ` LI ${li}` : ''} — ${rows.length} plan line${rows.length === 1 ? '' : 's'} (newest first, 60 at most per system)\n${out.join('\n') || '  (not in any plan)'}`, files: rows.length ? [csvFile(`SO_${so}${li ? '_' + li : ''}`, ['system', 'pick_id', 'pick', 'date', 'plant', 'so', 'li', 'item', 'qty', 'picked', 'rolls', 'balance'], rows)] : [] };
+  }
+  // one Pick: its Pick ID in the text, else the Pick of this mail thread
+  const hit = await inboxRidOf(env0, t);
+  const rid = hit?.rid ?? th.rid?.split(',')[0] ?? null;
+  const d: InboxDiv = hit?.div ?? th.div;
+  if (!rid) return { title: cmd, text: `Which Pick? Reply in the thread of its Email auto mail, or give its Pick ID: ${cmd} PK-261201-0008 (DAY <date> lists the Pick IDs of a day).`, files: [] };
+  const e = inboxEnv(env0, d);
+  const uid = (await ensureUids(e, [rid])).get(rid) ?? '';
+  const name = `${uid || rid}`.replace(/[^A-Za-z0-9-]+/g, '_');
+  const head = `${SYS(d)} · Pick ID ${uid} · ${rid}`;
+  if (cmd === 'STATUS' || cmd === 'PLAN') {
+    const pp = await call(d, `/api/pullplan?type=day&day=${rid.slice(0, 10)}&round=${encodeURIComponent(rid)}`, handlePullPlan) as { rows?: Row[] };
+    const rows = pp.rows ?? [];
+    if (cmd === 'PLAN') {
+      return { title: `Plan ${uid}`, text: `${head}\n${rows.length} plan lines — attached (CSV).`, files: rows.length ? [csvFile(`plan_${name}`, ['date', 'plant', 'so', 'li', 'item', 'qty', 'ur', 'qi', 'block', 'picked', 'picked_rolls', 'dispatched', 'balance', 'status', 'remarks'], rows)] : [] };
+    }
+    const n = (v: unknown) => Number(v ?? 0) || 0;
+    const r3x = (v: number) => Math.round(v * 1000) / 1000;
+    const qty = r3x(rows.reduce((a, x) => a + n(x.qty), 0)), pq = r3x(rows.reduce((a, x) => a + n(x.picked), 0));
+    const bal = r3x(rows.reduce((a, x) => a + (x.balance === undefined || x.balance === null ? n(x.qty) - n(x.picked) : n(x.balance)), 0));
+    const pl = rows.filter((x) => n(x.picked) > 0).length;
+    const st = await call(d, `/api/pick/status?rid=${encodeURIComponent(rid)}`, (en, rq) => handlePick(en, rq, '/api/pick/status')) as { counts?: { src: string; n: number }[] };
+    const rep = (st.counts ?? []).map((c) => `${c.src.toUpperCase()} ${c.n}`).join(' · ');
+    const runs = (await e.DB.prepare('SELECT COUNT(*) n, MAX(started_at) at FROM pick_run WHERE rid = ?').bind(rid).first<Row>());
+    const kept = await env0.MAIN!.prepare("SELECT f.name FROM inbox_file f JOIN inbox_mail m ON m.id = f.mail_id WHERE f.kind = 'pl' AND (',' || m.rid || ',') LIKE ? ORDER BY f.id DESC LIMIT 1").bind(`%,${rid},%`).first<Row>();
+    return { title: `Status ${uid}`, text: [head, `Plan: ${rows.length} lines · QTY ${qty}`, `Picked: ${pl} line${pl === 1 ? '' : 's'} · QTY ${pq} · balance ${bal}`, `Reports (rows): ${rep || '—'}`, `Pick all matched runs: ${runs?.n ?? 0}${runs?.at ? ` (last ${String(runs.at).slice(0, 16).replace('T', ' ')} UTC)` : ''}`, `Packing List by mail: ${kept ? kept.name : 'none yet'}`].join('\n'), files: [] };
+  }
+  if (cmd === 'REPORT') {
+    const r = await call(d, `/api/plan-report?rid=${encodeURIComponent(rid)}`, handlePlanReport) as { rows?: Row[]; name?: string; totals?: Row };
+    const rows = (r.rows ?? []).map((x) => ({ UNIC: x.unic, SO: x.so, LI: x.li, 'ITEM CODE': x.item, DATE: x.date, QTY: x.qty, AVALABALE: x.avail, 'ALRADY SEND': x.sent, Pending: x.pending, 'POSIBAL PENDING': x.possible ?? '', QI: x.qi, BLOCK: x.block, 'TRANSFER NOTE': x.tn ?? '#N/A', 'TN-UR': x.tn_ur ?? 0, 'PICKED (system)': x.picked ?? '', 'BALANCE (system)': x.left ?? '', 'ASSIGNED (system)': x.assigned ?? '' }) as Row);
+    const tt = r.totals ?? {};
+    return { title: `Plan report ${uid}`, text: `${head}\nPlan report ${r.name ?? ''}: ${tt.lines ?? rows.length} lines · QTY ${tt.qty ?? ''} · ${tt.possibleLines ?? 0} possible pending · QI ${tt.qi ?? 0} · Block ${tt.block ?? 0} — attached (CSV).`, files: rows.length ? [csvFile(`${r.name ?? 'plan_report'}_${name}`, Object.keys(rows[0]), rows)] : [] };
+  }
+  if (cmd === 'PICKS') {
+    const rows = (await e.DB.prepare('SELECT p.day pick_day, p.at, p.by_user, r.pick_no, r.kind, p.so, p.li, p.item, p.pallet, p.lot, p.insp_lot, p.batch, p.shade, p.qty, p.roll_qty, p.partial, p.tn, p.note FROM picks p LEFT JOIN pick_req r ON r.id = p.req_id WHERE p.week = ? AND p.cancelled_at IS NULL ORDER BY p.id LIMIT 20000').bind(rid).all<Row>()).results;
+    const q = Math.round(rows.reduce((a, x) => a + Number(x.qty || 0), 0) * 1000) / 1000;
+    return { title: `Picks ${uid}`, text: `${head}\n${rows.length} picked roll${rows.length === 1 ? '' : 's'} · QTY ${q}${rows.length ? ' — attached (CSV).' : ''}`, files: rows.length ? [csvFile(`picks_${name}`, Object.keys(rows[0]), rows)] : [] };
+  }
+  if (cmd === 'PL') {
+    const f = await env0.MAIN!.prepare("SELECT f.id, f.name, f.mime FROM inbox_file f JOIN inbox_mail m ON m.id = f.mail_id WHERE f.kind = 'pl' AND (',' || m.rid || ',') LIKE ? ORDER BY f.id DESC LIMIT 1").bind(`%,${rid},%`).first<Row>();
+    if (!f) return { title: `PL ${uid}`, text: `${head}\nNo Packing List was made by Email auto for this Pick yet — reply OK to the plan report mail, or download it on the Pick & Dispatch page.`, files: [] };
+    return { title: `PL ${uid}`, text: `${head}\nThe Packing List made by Email auto: ${f.name} — attached.`, files: [{ name: String(f.name), mime: String(f.mime), b64: await inboxB64(inboxEnv(env0, 'active'), Number(f.id)) }] };
+  }
+  return null;
+}
+
+/** v235: a reply's first line → the choices it makes (null: not a reply to the question — e.g. "Thanks") */
+function inboxParse(text: string, st: string, o: InboxOpts): { set: InboxOpts } | { err: string } | null {
+  const t = ` ${text.toUpperCase().replace(/[^A-Z0-9\u0D80-\u0DFF]+/g, ' ').trim()} `;
+  const sq = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const has = (w: string) => t.includes(` ${w} `);
+  const yes = /^ (OK|OKAY|YES|CONFIRM|CONFIRMED|RUN|GO|PROCEED|UPLOAD) /.test(t) || /^\s*(ඔව්|හරි)/.test(text);
+  const kind = has('OFFSITE') || has('OFF SITE') ? 'offsite' : has('NORMAL') ? 'normal' : null;
+  const tally = has('NO TALLY') || has('NOTALLY') || has('WITHOUT TALLY') || has('DONT TALLY') ? false : has('TALLY') ? true : null;
+  if (st === 'check') {
+    const div: InboxDiv | null = has('KREEDA') ? 'kreeda' : has('ACTIVE') ? 'active' : null;
+    const d = div ?? o.detected?.div ?? 'active';
+    const list = o.plants?.[d] ?? [];
+    const flat = sq(text);
+    const hits = list.filter((p) => flat.includes(sq(p.code)) || (p.name && sq(p.name).length > 2 && flat.includes(sq(p.name))));
+    // the longest name wins ("ASIALINE" in "ASIALINE2")
+    const hit = hits.sort((a, b) => sq(b.code).length - sq(a.code).length)[0];
+    if (!yes && !div && !hit && !kind) return null;
+    if (d === 'kreeda' && !o.plants?.kreeda) return { err: 'MAS Kreeda is not set up for Email auto (no access, or not bound).' };
+    if (o.usedOnly) return { set: { div: d, kind: kind ?? o.kind, tally: tally ?? o.tally } };
+    let plant = hit?.code ?? null;
+    if (!plant && o.detected?.plant && list.some((p) => p.code === o.detected!.plant)) plant = o.detected.plant;
+    if (!plant) return { err: `Which plant of ${d === 'kreeda' ? 'MAS Kreeda' : 'MAS Active'}? Reply with its name, e.g. ${d.toUpperCase()} ${list[0]?.code ?? 'PLANT'}.` };
+    return { set: { div: d, plant, kind: kind ?? o.kind, tally: tally ?? o.tally } };
+  }
+  if (st === 'confirm') {
+    if (!yes && !kind) return null;
+    const k = kind ?? o.kind ?? o.kindDefault ?? 'normal';
+    if (k === 'offsite' && o.allowOffsite === false) return { err: 'Offsite pick is turned off in this system (Settings → Pick rules) — reply OK NORMAL.' };
+    return { set: { kind: k, tally: k === 'offsite' ? false : tally ?? o.tally ?? true } };
+  }
+  return null;
+}
+const inboxPing = async (env: Env, id: number) => { if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id }) }); } catch { /* the page reads again */ } } };
+async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionContext) {
+  const url = new URL(req.url);
+  const env = inboxEnv(env0, 'active');
+  // ---- the Gmail script (the Email auto key)
+  if (p === '/api/inbox/mail' && req.method === 'POST') {
+    await inboxKeyOk(env, req);
+    const b = (await req.json().catch(() => ({}))) as { msgId?: string; threadId?: string; from?: string; subject?: string; files?: { name: string; mime: string; b64: string }[] };
+    const msgId = String(b.msgId ?? '').slice(0, 200);
+    if (!msgId) throw new HttpError(400, 'msgId needed.');
+    const files = (b.files || []).filter((f) => /\.(xlsx|xls|xlsm|csv)$/i.test(String(f.name ?? '')));
+    if (!files.length) throw new HttpError(400, 'No Excel / CSV file in this mail.');
+    if (files.length > 20) throw new HttpError(400, 'At most 20 files in one mail.');
+    const have = await env.DB.prepare('SELECT id FROM inbox_mail WHERE msg_id = ?').bind(msgId).first<{ id: number }>();
+    if (have) return json({ ok: true, id: have.id, dup: true });
+    // v234: a Pick ID in the subject (PK-yymmdd-nnnn) — the files go to that Pick
+    const hit = await inboxRidOf(env0, String(b.subject ?? ''));
+    const r = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, rid, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(now(), msgId, String(b.threadId ?? '').slice(0, 200) || null, String(b.from ?? '').slice(0, 200), String(b.subject ?? '').slice(0, 300), 'new', hit?.rid ?? null, hit ? JSON.stringify({ div: hit.div }) : null, now()).run();
+    const id = Number(r.meta.last_row_id);
+    for (const f of files) await inboxPut(env, id, f, null);
+    if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id }) }); } catch { /* the page reads again */ } }
+    return json({ ok: true, id, files: files.length });
+  }
+  if (p === '/api/inbox/outbox' && req.method === 'GET') {
+    await inboxKeyOk(env, req);
+    // v233: 'confirm' = the plan report goes to everyone on the mail (reply all) with the Pick ID; Pick all matched waits for an OK
+    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer') ORDER BY m.id LIMIT 20").all<Row>()).results;
+    const ids = rows.map((m) => Number(m.id));
+    const files = ids.length ? (await env.DB.prepare("SELECT id, mail_id, name, kind FROM inbox_file WHERE kind IN ('pl', 'rep', 'ans') AND mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id").bind(JSON.stringify(ids)).all<Row>()).results : [];
+    const picksOf = await inboxPicks(env0, rows);
+    const site = await siteOf(env, req);
+    return json({ mails: rows.map((m) => {
+      const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' ? 'pl' : m.status === 'answer' ? 'ans' : '';
+      const att = files.filter((f) => f.mail_id === m.id && f.kind === kind).map((f) => ({ id: f.id, name: f.name }));
+      const pl = m.status === 'done' ? att.slice(-1) : att;
+      const picks = picksOf(m);
+      const o = optsOf(m.opts);
+      const { opts: _o, ...rest } = m; void _o;
+      // v236: every reply ends with the replies the system understands
+      const menu = INBOX_MENU({ pick: !!picks.length || (m.status === 'answer' && !!(o as { pickCtx?: boolean }).pickCtx) });
+      return { ...rest, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
+    }) });
+  }
+  // v234: a reply with no file — "OK" (Pick all matched may run) or "DELETE" (the Pick of the thread, or of the Pick ID in the
+  // subject when that Pick came from Email auto, is deleted by the Email auto page)
+  if (p === '/api/inbox/command' && req.method === 'POST') {
+    await inboxKeyOk(env, req);
+    const b = (await req.json().catch(() => ({}))) as { cmd?: string; threadId?: string; msgId?: string; from?: string; subject?: string };
+    const th = String(b.threadId ?? ''), from = String(b.from ?? 'mail').slice(0, 150), msgId = String(b.msgId ?? '').slice(0, 200);
+    // v235: a reply to a question — "check" (system / plant before the upload) or "confirm" (Normal / Offsite, tally before the Pick)
+    if (b.cmd === 'ok' || b.cmd === 'reply') {
+      const text = b.cmd === 'ok' ? 'OK' : String((b as { text?: string }).text ?? '').slice(0, 300);
+      const subject = String(b.subject ?? '');
+      const m = th ? await env.DB.prepare("SELECT id, status, opts FROM inbox_mail WHERE thread_id = ? AND status IN ('check', 'confirm') ORDER BY id DESC LIMIT 1").bind(th).first<Row>() : null;
+      const o = optsOf(m?.opts);
+      const r = m ? inboxParse(text, String(m.status), o) : null;
+      if (!m || !r) {
+        // v236: a data question (STATUS, PLAN, PICKS, PL, DAY, SO, PLANTS, HELP) — the first line, else the subject
+        if (!msgId) throw new HttpError(400, 'msgId needed.');
+        const have = await env.DB.prepare('SELECT id FROM inbox_mail WHERE msg_id = ?').bind(msgId).first<{ id: number }>();
+        if (have) return json({ ok: true, id: have.id, dup: true });
+        const tm = th ? await env.DB.prepare("SELECT rid, opts FROM inbox_mail WHERE thread_id = ? AND rid IS NOT NULL AND status NOT IN ('deleted', 'gone', 'delete') ORDER BY id DESC LIMIT 1").bind(th).first<Row>() : null;
+        const ctx2 = { rid: tm ? String(tm.rid) : null, div: (optsOf(tm?.opts).div ?? 'active') as InboxDiv };
+        let a: InboxAnswer | null = null;
+        // the subject only of a new mail (a reply's subject is the old mail's: "Re: PLAN …" is not a question)
+        try { a = (await inboxQuery(env0, text, ctx2)) ?? (/^\s*(re|fw|fwd|aw|sv)\s*:/i.test(subject) ? null : await inboxQuery(env0, subject, ctx2)); }
+        catch (e) { a = { title: 'Error', text: `Could not answer: ${e instanceof Error ? e.message : 'failed'}`, files: [] }; }
+        if (!a) return json({ ok: false, why: m ? 'Not a reply to the question.' : 'Nothing waits for a reply in this thread, and it is not a data question.' });
+        const ins = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, note, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?)')
+          .bind(now(), msgId, th || null, from, subject.slice(0, 300), 'answer', `${a.title} — asked by ${from}`, JSON.stringify({ div: ctx2.div, ask: a.text, pickCtx: !!ctx2.rid }), now()).run();
+        const id = Number(ins.meta.last_row_id);
+        for (const f of a.files) await inboxPut(env, id, f, 'ans');
+        return json({ ok: true, id, answer: a.title, files: a.files.length });
+      }
+      if ('err' in r) {
+        // the question goes again, with what was wrong
+        await env.DB.prepare('UPDATE inbox_mail SET opts = ?, reply_at = NULL, upd_at = ? WHERE id = ?').bind(JSON.stringify({ ...o, err: `${r.err} (your reply: “${text}”)` }), now(), m.id).run();
+        return json({ ok: false, why: r.err });
+      }
+      const next = m.status === 'check' ? 'upload' : 'go';
+      const no = { ...o, ...r.set, err: null, reply: text };
+      const what = m.status === 'check' ? `${no.div === 'kreeda' ? 'MAS Kreeda' : 'MAS Active'}${no.plant ? ' · ' + no.plant : ''}` : `${no.kind === 'offsite' ? 'Offsite' : 'Normal'}${no.kind === 'offsite' ? '' : no.tally === false ? ' · no cut roll tally' : ' · cut roll tally'}`;
+      await env.DB.prepare('UPDATE inbox_mail SET status = ?, opts = ?, note = ?, upd_at = ? WHERE id = ? AND status = ?').bind(next, JSON.stringify(no), `Confirmed by ${from} (mail reply): ${what}`, now(), m.id, m.status).run();
+      await inboxPing(env, Number(m.id));
+      return json({ ok: true, id: m.id, status: next, opts: no });
+    }
+    if (b.cmd === 'delete') {
+      if (!msgId) throw new HttpError(400, 'msgId needed.');
+      const have = await env.DB.prepare('SELECT id FROM inbox_mail WHERE msg_id = ?').bind(msgId).first<{ id: number }>();
+      if (have) return json({ ok: true, id: have.id, dup: true });
+      // the Pick(s) of the thread (its latest mail with a Pick), else the Pick ID in the subject — a Pick Email auto made
+      const tm = th ? await env.DB.prepare("SELECT rid, opts FROM inbox_mail WHERE thread_id = ? AND rid IS NOT NULL AND status NOT IN ('deleted', 'gone', 'delete') ORDER BY id DESC LIMIT 1").bind(th).first<Row>() : null;
+      let rid = tm ? String(tm.rid) : null; let div: InboxDiv = optsOf(tm?.opts).div ?? 'active';
+      if (!rid) {
+        const r = await inboxRidOf(env0, String(b.subject ?? ''));
+        if (r && await env.DB.prepare("SELECT 1 FROM inbox_mail WHERE (',' || rid || ',') LIKE ? AND status NOT IN ('deleted', 'gone', 'delete')").bind(`%,${r.rid},%`).first()) { rid = r.rid; div = r.div; }
+      }
+      const ins = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, rid, note, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        .bind(now(), msgId, th || null, from, String(b.subject ?? '').slice(0, 300), rid ? 'delete' : 'error', rid, rid ? `Delete asked by ${from}` : 'DELETE: no Pick of Email auto in this thread (or no Pick ID of one in the subject) — nothing deleted.', JSON.stringify({ div }), now()).run();
+      const id = Number(ins.meta.last_row_id);
+      await inboxPing(env, id);
+      return json({ ok: true, id, rid });
+    }
+    throw new HttpError(400, 'Unknown command.');
+  }
+  // v233: an OK reply in the mail's thread (the Gmail script) — Pick all matched may run
+  if (p === '/api/inbox/confirm' && req.method === 'POST') {
+    await inboxKeyOk(env, req);
+    const b = (await req.json().catch(() => ({}))) as { threadId?: string; msgId?: string; from?: string };
+    const th = String(b.threadId ?? '');
+    if (!th) throw new HttpError(400, 'threadId needed.');
+    const m = await env.DB.prepare("SELECT id, opts FROM inbox_mail WHERE thread_id = ? AND status = 'confirm' ORDER BY id DESC LIMIT 1").bind(th).first<Row>();
+    if (!m) return json({ ok: false });
+    const o = optsOf(m.opts); const k = o.kind ?? o.kindDefault ?? 'normal';
+    await env.DB.prepare("UPDATE inbox_mail SET status = 'go', opts = ?, note = ?, upd_at = ? WHERE id = ? AND status = 'confirm'").bind(JSON.stringify({ ...o, kind: k, tally: k === 'offsite' ? false : o.tally ?? true }), `Confirmed by ${String(b.from ?? 'mail').slice(0, 150)} (mail reply)`, now(), m.id).run();
+    if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id: m.id }) }); } catch { /* the page reads again */ } }
+    return json({ ok: true, id: m.id });
+  }
+  if (p === '/api/inbox/pldata' && req.method === 'GET') {
+    await inboxKeyOk(env, req);
+    const f = await env.DB.prepare("SELECT id, name, mime FROM inbox_file WHERE id = ? AND kind IN ('pl', 'rep', 'ans')").bind(Number(url.searchParams.get('id'))).first<{ id: number; name: string; mime: string }>();
+    if (!f) throw new HttpError(404, 'No such file.');
+    return json({ name: f.name, mime: f.mime, b64: await inboxB64(env, f.id) });
+  }
+  if (p === '/api/inbox/sent' && req.method === 'POST') {
+    await inboxKeyOk(env, req);
+    const b = (await req.json().catch(() => ({}))) as { id?: number };
+    await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ? WHERE id = ?').bind(now(), now(), Number(b.id)).run();
+    return json({ ok: true });
+  }
+  // ---- the key (Admin, main system)
+  if (p === '/api/inbox/key') {
+    const s = await requireUser(env, req, 'admin');
+    if (s.app === 'portal') throw new HttpError(403, 'Set in the main system only.');
+    if (req.method === 'POST') {
+      const key = 'mib_' + b64url(crypto.getRandomValues(new Uint8Array(24)).buffer as ArrayBuffer).replace(/[^A-Za-z0-9]/g, '');
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_key', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify({ hash: await sha256hex(key), by: s.u, at: now(), site: req.headers.get('Origin') || '' })),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', 'Made the Email auto key (the old one stops working)'),
+      ]);
+      siteSeen = '';
+      return json({ ok: true, key });
+    }
+    if (req.method === 'DELETE') {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM config WHERE k = 'inbox_key'"),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', 'Removed the Email auto key'),
+      ]);
+      return json({ ok: true });
+    }
+    const row = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_key'").first<{ v: string }>();
+    let k: { by?: string; at?: string } | null = null; try { k = row ? JSON.parse(row.v) : null; } catch { k = null; }
+    return json({ set: !!k, by: k?.by ?? null, at: k?.at ?? null });
+  }
+  // ---- the share link: anyone signed in to this system
+  if (p === '/api/inbox/share' && req.method === 'GET') {
+    await requireUser(env, req);
+    const t = String(url.searchParams.get('t') ?? '');
+    if (!/^[A-Za-z0-9]{16,}$/.test(t)) throw new HttpError(400, 'Not a share link.');
+    const m = await env.DB.prepare('SELECT id, subject, rid, at FROM inbox_mail WHERE pl_token = ?').bind(t).first<{ id: number; subject: string; rid: string; at: string }>();
+    if (!m) throw new HttpError(404, 'This Packing List is not here any more (older than 30 days, or deleted).');
+    const f = await env.DB.prepare("SELECT id, name, mime FROM inbox_file WHERE mail_id = ? AND kind = 'pl' ORDER BY id DESC LIMIT 1").bind(m.id).first<{ id: number; name: string; mime: string }>();
+    if (!f) throw new HttpError(404, 'No Packing List yet.');
+    return json({ name: f.name, mime: f.mime, subject: m.subject, rid: m.rid, at: m.at, b64: await inboxB64(env, f.id) });
+  }
+  // ---- the Email auto page (Editor)
+  const s = await requireUser(env, req, req.method === 'GET' ? 'viewer' : 'editor');
+  if (p === '/api/inbox' && req.method === 'GET') {
+    const mails = (await env.DB.prepare('SELECT id, at, thread_id, from_addr, subject, status, rid, note, pl_token, reply_at, by_user, upd_at, opts FROM inbox_mail ORDER BY id DESC LIMIT 60').all<Row>()).results;
+    const ids = mails.map((m) => Number(m.id));
+    const files = ids.length ? (await env.DB.prepare('SELECT id, mail_id, name, mime, size, parts, kind FROM inbox_file WHERE mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id').bind(JSON.stringify(ids)).all<Row>()).results : [];
+    const key = await env.DB.prepare("SELECT 1 FROM config WHERE k = 'inbox_key'").first();
+    const site = await siteOf(env, req);
+    const picksOf = await inboxPicks(env0, mails);
+    return json({ key: !!key, kreeda: !!env0.DB_KREEDA, mails: mails.map((m) => ({ ...m, opts: optsOf(m.opts), picks: picksOf(m), link: m.pl_token ? plLink(site, String(m.pl_token)) : null, files: files.filter((f) => f.mail_id === m.id) })) });
+  }
+  if (p === '/api/inbox/file' && req.method === 'GET') {
+    const id = Number(url.searchParams.get('id'));
+    const f = await env.DB.prepare('SELECT id, name, mime FROM inbox_file WHERE id = ?').bind(id).first<{ id: number; name: string; mime: string }>();
+    if (!f) throw new HttpError(404, 'No such file.');
+    return json({ name: f.name, mime: f.mime, b64: await inboxB64(env, f.id) });
+  }
+  if (p === '/api/inbox/state' && req.method === 'POST') {
+    const b = (await req.json().catch(() => ({}))) as { id?: number; status?: string; rid?: string | null; note?: string; take?: boolean; opts?: InboxOpts };
+    const id = Number(b.id);
+    const st = String(b.status ?? '');
+    if (!['new', 'waiting', 'working', 'check', 'upload', 'confirm', 'go', 'delete', 'deleted', 'gone', 'done', 'error', 'skip'].includes(st)) throw new HttpError(400, 'Unknown state.');
+    // "take": only one Email auto page works a mail (another page open on another PC leaves it)
+    if (b.take) {
+      const r = await env.DB.prepare("UPDATE inbox_mail SET status = 'working', by_user = ?, upd_at = ? WHERE id = ? AND (status IN ('new', 'waiting', 'upload', 'go', 'delete') OR (status = 'working' AND upd_at < ?))").bind(s.u, now(), id, new Date(Date.now() - 15 * 60e3).toISOString()).run();
+      return json({ ok: Number(r.meta.changes) > 0 });
+    }
+    // a new error is replied to again (after Run again)
+    // v235: a question (check) is sent again when asked again
+    await env.DB.prepare("UPDATE inbox_mail SET status = ?, rid = COALESCE(?, rid), note = ?, by_user = ?, upd_at = ?, opts = COALESCE(?, opts), reply_at = CASE WHEN ? IN ('error', 'check') THEN NULL ELSE reply_at END WHERE id = ?").bind(st, b.rid ?? null, String(b.note ?? '').slice(0, 2000), s.u, now(), b.opts ? JSON.stringify(b.opts).slice(0, 20000) : null, st, id).run();
+    return json({ ok: true });
+  }
+  // v233: the plan report(s) of the Pick(s) — kept with the mail, the Gmail script replies all with them and the Pick ID
+  if (p === '/api/inbox/report' && req.method === 'POST') {
+    const b = (await req.json().catch(() => ({}))) as { id?: number; rid?: string; note?: string; files?: { name: string; b64: string }[]; opts?: InboxOpts };
+    const id = Number(b.id);
+    const m = await env.DB.prepare('SELECT id FROM inbox_mail WHERE id = ?').bind(id).first<{ id: number }>();
+    if (!m) throw new HttpError(404, 'No such mail.');
+    if (!b.files?.length) throw new HttpError(400, 'No plan report.');
+    await env.DB.prepare("DELETE FROM inbox_part WHERE file_id IN (SELECT id FROM inbox_file WHERE mail_id = ? AND kind = 'rep')").bind(id).run();
+    await env.DB.prepare("DELETE FROM inbox_file WHERE mail_id = ? AND kind = 'rep'").bind(id).run();
+    for (const f of b.files.slice(0, 10)) await inboxPut(env, id, { name: f.name, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b64: f.b64 }, 'rep');
+    await env.DB.prepare("UPDATE inbox_mail SET status = 'confirm', rid = COALESCE(?, rid), note = ?, by_user = ?, upd_at = ?, opts = COALESCE(?, opts), reply_at = NULL WHERE id = ?").bind(b.rid ? String(b.rid).slice(0, 400) : null, String(b.note ?? '').slice(0, 2000), s.u, now(), b.opts ? JSON.stringify(b.opts).slice(0, 20000) : null, id).run();
+    const rids = String(b.rid ?? '').split(',').filter(Boolean);
+    const uids = rids.length ? await ensureUids(inboxEnv(env0, b.opts?.div), rids) : new Map<string, string>();
+    return json({ ok: true, picks: rids.map((r) => ({ rid: r, pick_id: uids.get(r) ?? null })) });
+  }
+  if (p === '/api/inbox/pl' && req.method === 'POST') {
+    const b = (await req.json().catch(() => ({}))) as { id?: number; name?: string; b64?: string; note?: string; rid?: string };
+    const id = Number(b.id);
+    const m = await env.DB.prepare('SELECT id, pl_token FROM inbox_mail WHERE id = ?').bind(id).first<{ id: number; pl_token: string | null }>();
+    if (!m) throw new HttpError(404, 'No such mail.');
+    await env.DB.prepare("DELETE FROM inbox_part WHERE file_id IN (SELECT id FROM inbox_file WHERE mail_id = ? AND kind = 'pl')").bind(id).run();
+    await env.DB.prepare("DELETE FROM inbox_file WHERE mail_id = ? AND kind = 'pl'").bind(id).run();
+    await inboxPut(env, id, { name: b.name, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b64: b.b64 }, 'pl');
+    const t = m.pl_token || b64url(crypto.getRandomValues(new Uint8Array(18)).buffer as ArrayBuffer).replace(/[^A-Za-z0-9]/g, '');
+    await env.DB.prepare("UPDATE inbox_mail SET status = 'done', rid = COALESCE(?, rid), pl_token = ?, note = ?, by_user = ?, upd_at = ?, reply_at = NULL WHERE id = ?").bind(b.rid ? String(b.rid) : null, t, String(b.note ?? '').slice(0, 2000), s.u, now(), id).run();
+    return json({ ok: true, link: plLink(await siteOf(env, req), t) });
+  }
+  void ctx;
+  throw new HttpError(404, 'Unknown Email auto path.');
+}
+
 /* ---------------------------------------------------------------- v231 (API 149): keep the last 30 days only
  * When the Admin turns it on (Settings → Data manage → Keep 30 days), once a day each system (Active / Kreeda) deletes:
  *  - every Pick whose day is before the cut-off (today in Sri Lanka − 30 days) with all of it: its plan lines, its reports
@@ -5143,6 +5642,9 @@ const PURGE_PARTS: [string, string, string][] = [
   ['Notifications', 'notify', `${RID_OLD('rid')} OR at < ?2`],
   ['Picked pallets (outside)', 'pallet_used', 'at < ?2'],
   ['Activity log', 'activity', 'at < ?2'],
+  ['Email auto mails', 'inbox_mail', 'at < ?2'],
+  ['Email auto files', 'inbox_file', 'mail_id NOT IN (SELECT id FROM inbox_mail)'],
+  ['Email auto file parts', 'inbox_part', 'file_id NOT IN (SELECT id FROM inbox_file)'],
   ['Usage counts', 'live_day', 'day < ?1'],
   ['Usage counts', 'live_ep', 'day < ?1'],
 ];
@@ -7487,6 +7989,7 @@ export default {
       else if (p === '/api/rounds') res = await handleRounds(env, req);
       else if (p === '/api/notify' || p === '/api/notify/read') res = await handleNotify(env, req, p);
       else if (p === '/api/history-keep') res = await handleHistoryKeep(env, req);
+      else if (p === '/api/inbox' || p.startsWith('/api/inbox/')) res = await handleInbox(env, req, p, ctx);
       else if (p === '/api/repick') res = await handleRepick(env, req);
       else if (p === '/api/used') res = await handleUsed(env, req);
       else if (p === '/api/remark-report') res = await handleRemarkReport(env, req);
