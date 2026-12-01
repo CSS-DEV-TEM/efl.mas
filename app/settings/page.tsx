@@ -4,6 +4,7 @@ import { Loader } from '@/components/Loader';
 import Shell, { useShell } from '@/components/Shell';
 import { ClearDatabase, UsersAdmin } from '@/components/AdminUsers';
 import BackupRestore from '@/components/BackupRestore';
+import HistoryKeep from '@/components/HistoryKeep';
 import DataManager from '@/components/DataManager';
 import Maintenance from '@/components/Maintenance';
 import DataApi from '@/components/DataApi';
@@ -48,7 +49,7 @@ function Settings() {
       {tab === 'time' && <TimeSetup toast={toast} />}
       {tab === 'plans' && <PlansAdmin toast={toast} />}
       {tab === 'users' && <UsersAdmin />}
-      {tab === 'data' && <DataManager toast={toast} />}
+      {tab === 'data' && <><HistoryKeep toast={toast} onBackup={() => setTab('backup')} /><DataManager toast={toast} /></>}
       {tab === 'backup' && <BackupRestore toast={toast} />}
       {tab === 'database' && <ClearDatabase toast={toast} />}
       {tab === 'api' && <DataApi toast={toast} />}

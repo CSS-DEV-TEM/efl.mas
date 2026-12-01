@@ -750,7 +750,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 147; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 149; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1213,6 +1213,8 @@ interface Settings {
   seasonTheme?: boolean;
   /** v226 (API 145): 'auto' = the theme of the month; or one month's theme kept all year (pongal … christmas) */
   seasonPick?: string;
+  /** v231 (API 149): keep only the last 30 days — older Picks, reports, picks and logs are deleted once a day (Admin turns it on) */
+  historyKeep?: boolean;
 }
 /** v170: why a manual pick is not allowed now (null = allowed). boss: Admin / Head may still pick by hand when the block says so */
 function manualBlockWhy(rules: Settings, s: Session): string | null {
@@ -5052,16 +5054,219 @@ const ITEM_RE = /"item":"([^"]*)"/g;
 const MIN_CUT = 0.5;
 /** v177: D1 errors that only mean "busy for a moment" — answered 503 so the website asks again */
 const D1_BUSY = /overloaded|queued for too long|too many requests queued|object to be reset|Network connection lost|D1_ERROR: internal error|Please retry/i;
+/**
+ * v230 (API 148): many users opening the same page at once — the same read is worked out ONCE and every waiting user gets that
+ * answer (in-flight sharing), and kept for a short time (RCACHE_MS) while nothing has changed. "wrev" (config) goes up at the end
+ * of every request that wrote real data (any table but caches / presence), so the next read after a change is always worked out
+ * fresh — the figures are exactly what the same request would give without this. The key: system (Active / Kreeda) + whose data
+ * (a User sees only their own plan, everyone else all) + the path and its query.
+ */
+const RCACHE_GET = new Set(['/api/pullplan', '/api/plan-report', '/api/owners', '/api/days', '/api/rounds', '/api/remark-report', '/api/repick']);
+const RCACHE_MS = 20e3;
+const RCACHE_MAX = 80;
+const rcache = new Map<string, { w: string; at: number; body: string }>();
+/** the answers being worked out now (key → when it started) */
+const rflight = new Map<string, number>();
+/** tables whose writes are not data: kept results, who is online, who read the notices */
+const WSKIP = new Set(['cand_cache', 'presence', 'notify_read']);
+async function wrevOf(db: D1Database): Promise<string> {
+  try { return (await db.prepare("SELECT v FROM config WHERE k = 'wrev'").first<{ v: string }>())?.v ?? '0'; } catch { return '0'; }
+}
+/** did this request change data (so kept answers must not be used any more)? */
+function wroteData(m: Meter, method: string): boolean {
+  if (!m.tables) return false;
+  for (const t of Array.from(m.tables)) {
+    if (WSKIP.has(t)) continue;
+    if (t === 'config' && method === 'GET') continue; // a read keeps its worked-out lists in config (c_weeks, c_counts …)
+    return true;
+  }
+  return false;
+}
+async function bumpWrev(db: D1Database) {
+  await db.prepare("INSERT INTO config (k, v) VALUES ('wrev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT)").run();
+}
+
+
+/* ---------------------------------------------------------------- v231 (API 149): keep the last 30 days only
+ * When the Admin turns it on (Settings → Data manage → Keep 30 days), once a day each system (Active / Kreeda) deletes:
+ *  - every Pick whose day is before the cut-off (today in Sri Lanka − 30 days) with all of it: its plan lines, its reports
+ *    (ZMMBE / KFC / PFC, ZINSR, ZCOMENT, Korber, ZROLLMGT, ZMM_TRR), picks, pick history, rejected rolls, dispatch, Complete
+ *    balance, received times, released stock, notices, uploads list and kept files — the same parts "Delete Pick + history" takes;
+ *  - week plans whose last plan date is before the cut-off, with their reports;
+ *  - logs by their time: activity, notices, picked pallets (outside the system), uploads list, kept files, usage counts;
+ *  - a shared report (no Pick) whose last upload is older than 30 days.
+ * Never: users, passwords, settings, plants, API keys, the Pick ID numbers. It deletes in small parts (a few thousand rows a time,
+ * at most ~20 s a run) after a response, so nobody waits; what is left goes on the next run.
+ */
+const KEEP_DAYS = 30;
+const PURGE_STEP = 4000;
+const RID_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]~*";
+function purgeCut() {
+  const d = new Date(Date.now() - KEEP_DAYS * 86400000);
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  return { day, iso: `${day}T00:00:00.000Z` };
+}
+/** what goes: [label, table, WHERE (?1 = cut-off day, ?2 = cut-off time)] */
+/** only the values the WHERE uses (D1 refuses extra ones) */
+const cutBinds = (w: string, cut: { day: string; iso: string }) => (w.includes('?2') ? [cut.day, cut.iso] : w.includes('?1') ? [cut.day] : []);
+const RID_OLD = (c: string) => `(${c} GLOB '${RID_GLOB}' AND substr(${c}, 1, 10) < ?1)`;
+const PURGE_PARTS: [string, string, string][] = [
+  ['Picks', 'pick_round', `day < ?1 OR ${RID_OLD('rid')}`],
+  ['Plan lines (day plans)', 'plan', `plan_type = 'day' AND (${RID_OLD('week')} OR (week NOT GLOB '*~*' AND COALESCE(plan_date, date) < ?1))`],
+  ['Plan lines (week plans)', 'plan', `plan_type = 'week' AND week IN (SELECT week FROM plan WHERE plan_type = 'week' GROUP BY week HAVING MAX(COALESCE(plan_date, date, '9999')) < ?1)`],
+  ['Picked rolls', 'picks', RID_OLD('week')],
+  ['Picks (requests)', 'pick_req', RID_OLD('week')],
+  ['Rejected rolls', 'pick_reject', RID_OLD('week')],
+  ['Dispatch', 'dispatch', RID_OLD('week')],
+  ['Dispatch assigned', 'dispatch_assign', RID_OLD('week')],
+  ['Received times', 'plant_received', RID_OLD('week')],
+  ['Released stock', 'stock_release', RID_OLD('week')],
+  ['ZMMBE / KFC / PFC', 'stock', RID_OLD('rid')],
+  ['Already sent', 'stock_sent', RID_OLD('rid')],
+  ['ZINSR', 'zinr', RID_OLD('rid')],
+  ['ZCOMENT VIEW', 'zcoment', RID_OLD('rid')],
+  ['Korber Inventory', 'korber', RID_OLD('rid')],
+  ['ZROLLMGT', 'zroll', RID_OLD('rid')],
+  ['ZROLLMGT documents', 'zroll_doc', RID_OLD('rid')],
+  ['ZMM_TRR', 'ztrr', RID_OLD('rid')],
+  ['Line status', 'line_status', RID_OLD('key')],
+  ['Balance follow-up', 'follow_close', RID_OLD('ref')],
+  ['Complete balance', 'bal_close', RID_OLD('rid')],
+  ['UR at first pick', 'ur_base', RID_OLD('rid')],
+  ['JOB IDs', 'pick_job', RID_OLD('rid')],
+  ['Pick runs', 'pick_run', RID_OLD('rid')],
+  ['Days', 'plan_day', 'day < ?1'],
+  ['Day ends', 'day_end', 'day < ?1'],
+  ['Uploads list', 'uploads', `${RID_OLD('rid')} OR (rid IS NULL AND uploaded_at < ?2)`],
+  ['Kept files', 'upload_file', `${RID_OLD('rid')} OR (rid IS NULL AND uploaded_at < ?2)`],
+  ['Kept file parts', 'upload_file_part', 'file_id NOT IN (SELECT id FROM upload_file)'],
+  ['Notifications', 'notify', `${RID_OLD('rid')} OR at < ?2`],
+  ['Picked pallets (outside)', 'pallet_used', 'at < ?2'],
+  ['Activity log', 'activity', 'at < ?2'],
+  ['Usage counts', 'live_day', 'day < ?1'],
+  ['Usage counts', 'live_ep', 'day < ?1'],
+];
+/** shared reports (no Pick): src in uploads → table (and its src column) */
+const SHARED_SRC: [string, string, string | null][] = [
+  ['zmmbe', 'stock', 'zmmbe'], ['kfc', 'stock', 'kfc'], ['pfc', 'stock', 'pfc'], ['zinr', 'zinr', null], ['zcoment', 'zcoment', null],
+  ['korber', 'korber', null], ['zroll', 'zroll', null], ['ztrr', 'ztrr', null], ['trr', 'trr', null],
+];
+async function sharedOld(env: Env, cutIso: string): Promise<[string, string, string | null][]> {
+  const out: [string, string, string | null][] = [];
+  for (const [src, t, col] of SHARED_SRC) {
+    try {
+      const r = await env.DB.prepare('SELECT MAX(uploaded_at) last FROM uploads WHERE src = ? AND rid IS NULL').bind(src).first<{ last: string | null }>();
+      if (r?.last && r.last < cutIso) out.push([src, t, col]);
+    } catch { /* table not there */ }
+  }
+  return out;
+}
+const sharedWhere = (t: string, col: string | null) => (t === 'trr' ? '1 = 1' : `rid IS NULL${col ? ` AND src = '${col}'` : ''}`);
+
+/** what would go now (for the preview) */
+async function purgePreview(env: Env) {
+  const cut = purgeCut();
+  const parts: { label: string; table: string; rows: number }[] = [];
+  for (const [label, t, w] of PURGE_PARTS) {
+    try {
+      const n = Number((await env.DB.prepare(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`).bind(...cutBinds(w, cut)).first<{ n: number }>())?.n ?? 0);
+      if (n) parts.push({ label, table: t, rows: n });
+    } catch (e) { if (!/no such (table|column)/i.test(String(e))) throw e; /* else: a table this system does not have */ }
+  }
+  for (const [src, t, col] of await sharedOld(env, cut.iso)) {
+    try {
+      const n = Number((await env.DB.prepare(`SELECT COUNT(*) n FROM ${t} WHERE ${sharedWhere(t, col)}`).first<{ n: number }>())?.n ?? 0);
+      if (n) parts.push({ label: `Shared ${src.toUpperCase()} (last upload over ${KEEP_DAYS} days ago)`, table: t, rows: n });
+    } catch { /* not there */ }
+  }
+  const picks = Number((await env.DB.prepare(`SELECT COUNT(*) n FROM (SELECT rid FROM pick_round WHERE day < ?1 UNION SELECT DISTINCT week FROM plan WHERE plan_type = 'day' AND ${RID_OLD('week')})`).bind(cut.day).first<{ n: number }>())?.n ?? 0);
+  return { cut: cut.day, keepDays: KEEP_DAYS, picks, rows: parts.reduce((a, x) => a + x.rows, 0), parts };
+}
+
+/** delete what is older than the cut-off, in parts, for at most `budgetMs`; returns the rows deleted and whether all is done */
+async function purgeRun(env: Env, by: string, budgetMs = 20e3) {
+  const cut = purgeCut();
+  const until = Date.now() + budgetMs;
+  let rows = 0, done = true;
+  const del = async (t: string, w: string, binds: unknown[]) => {
+    for (;;) {
+      if (Date.now() > until) { done = false; return; }
+      const r = await env.DB.prepare(`DELETE FROM ${t} WHERE rowid IN (SELECT rowid FROM ${t} WHERE ${w} LIMIT ${PURGE_STEP})`).bind(...binds).run();
+      const n = Number(r.meta.changes ?? 0); rows += n;
+      if (n < PURGE_STEP) return;
+    }
+  };
+  // balance lines that point at a Pick going now stay as lines of their own (as "Delete Pick + history" does)
+  try { await env.DB.prepare(`UPDATE plan SET follow_of = NULL WHERE follow_of GLOB '${RID_GLOB}' AND substr(follow_of, 1, 10) < ?1`).bind(cut.day).run(); } catch { /* old schema */ }
+  // week plans: their reports go with them (rid = the week)
+  let weeks: string[] = [];
+  try { weeks = (await env.DB.prepare(`SELECT week FROM plan WHERE plan_type = 'week' GROUP BY week HAVING MAX(COALESCE(plan_date, date, '9999')) < ?1`).bind(cut.day).all<{ week: string }>()).results.map((x) => x.week); } catch { /* none */ }
+  const WEEK_PARTS: [string, string][] = [['stock', 'rid'], ['stock_sent', 'rid'], ['zinr', 'rid'], ['zcoment', 'rid'], ['korber', 'rid'], ['zroll', 'rid'], ['zroll_doc', 'rid'],
+    ['ztrr', 'rid'], ['uploads', 'rid'], ['bal_close', 'rid'], ['ur_base', 'rid'], ['upload_file', 'rid'], ['picks', 'week'], ['pick_req', 'week'], ['pick_reject', 'week'],
+    ['dispatch', 'week'], ['dispatch_assign', 'week'], ['plant_received', 'week'], ['stock_release', 'week'], ['notify', 'rid']];
+  for (const [t, c] of WEEK_PARTS) {
+    if (!weeks.length || !done) break;
+    try { await del(t, `${c} IN (SELECT value FROM json_each(?1))`, [JSON.stringify(weeks)]); } catch { /* not there */ }
+  }
+  for (const [, t, w] of PURGE_PARTS) {
+    if (!done) break;
+    try { await del(t, w, cutBinds(w, cut)); } catch (e) { if (!/no such (table|column)/i.test(String(e))) throw e; }
+  }
+  if (done) for (const [, t, col] of await sharedOld(env, cut.iso)) { try { await del(t, sharedWhere(t, col), []); } catch { /* not there */ } }
+  if (rows) {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM config WHERE k IN ('c_counts', 'c_pick_counts', 'c_weeks') OR k LIKE 'c_weeks:%'"),
+      env.DB.prepare('DELETE FROM cand_cache'),
+      env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), by, 'history-keep', `Kept the last ${KEEP_DAYS} days: deleted ${rows} rows from before ${cut.day}${done ? '' : ' (the rest goes on the next run)'}`),
+    ]);
+    rcache.clear();
+    await bumpWrev(env.DB);
+    await broadcast(env, { type: 'data', src: 'clear', by, rows });
+  }
+  await env.DB.prepare("INSERT INTO config (k, v) VALUES ('purge_at', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify({ at: now(), cut: cut.day, rows, done, by })).run();
+  return { cut: cut.day, rows, done };
+}
+/** once a day (or again soon when the last run did not finish) — after a response, only when the Admin turned it on */
+const purgeSeen = new Map<string, number>();
+async function purgeDue(env: Env): Promise<boolean> {
+  const div = env.DIV || 'active';
+  if (Date.now() - (purgeSeen.get(div) ?? 0) < 10 * 60e3) return false;
+  purgeSeen.set(div, Date.now());
+  const st = await getSettings(env);
+  if (!st.historyKeep) return false;
+  const last = await env.DB.prepare("SELECT v FROM config WHERE k = 'purge_at'").first<{ v: string }>();
+  try {
+    const p = last ? JSON.parse(last.v) as { at: string; done: boolean } : null;
+    if (p && Date.now() - new Date(p.at).getTime() < (p.done ? 24 * 3600e3 : 15 * 60e3)) return false;
+  } catch { /* run */ }
+  return true;
+}
+async function handleHistoryKeep(env: Env, req: Request) {
+  const s = await requireUser(env, req, 'admin');
+  if (s.app === 'portal') throw new HttpError(403, 'This is set in the main system only.');
+  if (req.method === 'POST') return json({ ok: true, ...(await purgeRun(env, s.u, 25e3)), preview: await purgePreview(env) });
+  const last = await env.DB.prepare("SELECT v FROM config WHERE k = 'purge_at'").first<{ v: string }>();
+  let lastRun: unknown = null; try { lastRun = last ? JSON.parse(last.v) : null; } catch { /* none */ }
+  return json({ on: (await getSettings(env)).historyKeep === true, lastRun, preview: await purgePreview(env) });
+}
+
 /** v177: at most HEAVY_MAX of the big dashboard reads at a time in one Worker isolate; the rest wait in line */
 const HEAVY_GET = new Set(['/api/pullplan', '/api/plan-report', '/api/status']);
 const HEAVY_MAX = 3;
 let heavyN = 0;
-const heavyQ: (() => void)[] = [];
+/** a short wait on this request's own timer */
+const nap = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/**
+ * v230: waiting for a turn on this request's OWN timer. (Before, a waiting request was woken by a promise of another request —
+ * the Workers runtime does not allow that: it saw the waiting request as "hung" and cancelled it, so with many users opening
+ * a page at once most of them got an error.) After 15 s a request goes ahead anyway.
+ */
 async function heavyGate(): Promise<() => void> {
-  if (heavyN >= HEAVY_MAX) await new Promise<void>((r) => heavyQ.push(r));
+  const until = Date.now() + 15e3;
+  while (heavyN >= HEAVY_MAX && Date.now() < until) await nap(25 + Math.random() * 25);
   heavyN++;
   let done = false;
-  return () => { if (done) return; done = true; heavyN--; const nx = heavyQ.shift(); if (nx) nx(); };
+  return () => { if (done) return; done = true; heavyN--; };
 }
 async function revCached<T>(env: Env, id: string, base: string[], make: () => Promise<T>): Promise<T> {
   try {
@@ -6980,11 +7185,14 @@ function adviceItem(st: Awaited<ReturnType<typeof adviceStats>>, item: string) {
 }
 // ---------------------------------------------------------------- D1 meter
 /** Counts the rows D1 reads and writes for one request (sent back as x-d1-rows-read / x-d1-rows-written). */
-interface Meter { read: number; written: number; queries: number }
+interface Meter { read: number; written: number; queries: number; /** v230: the tables this request wrote rows to */ tables?: Set<string> }
+/** the table a write statement changes (INSERT INTO t / UPDATE t / DELETE FROM t / REPLACE INTO t) */
+const wTable = (sql: string) => /^\s*(?:WITH[\s\S]*?\)\s*)?(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`]?(\w+)/i.exec(sql)?.[1]?.toLowerCase() ?? null;
 type Meta = { rows_read?: number; rows_written?: number } | undefined;
 const QLOG = { on: false, min: 300 }; // local profiling only (wrangler dev --var QLOG:1)
 function meterDb(db: D1Database, m: Meter): D1Database {
   const note = (meta: Meta, sql = '') => { m.queries++; m.read += meta?.rows_read ?? 0; m.written += meta?.rows_written ?? 0;
+    if ((meta?.rows_written ?? 0) > 0) (m.tables ??= new Set()).add(wTable(String(sql)) ?? '?');
     if (QLOG.on && (meta?.rows_read ?? 0) >= QLOG.min) console.log('QLOG', meta?.rows_read, String(sql).replace(/\s+/g, ' ').slice(0, 260)); };
   const wrapStmt = (st: D1PreparedStatement, sql = ''): D1PreparedStatement => new Proxy(st, {
     get(t, k) {
@@ -7102,6 +7310,15 @@ const keepMs = () => (budgetAcc.level === 'strict' ? 90 : budgetAcc.level === 's
 // ---------------------------------------------------------------- router
 
 export default {
+  /** v231: a Cron Trigger (optional — Cloudflare → Worker → Settings → Triggers) runs "keep the last 30 days" for both systems */
+  async scheduled(_ev: unknown, env: Env, ctx: ExecutionContext) {
+    for (const div of ['active', 'kreeda'] as Div[]) {
+      const db = div === 'kreeda' ? env.DB_KREEDA : env.DB;
+      if (!db) continue;
+      const e2: Env = { ...env, MAIN: env.DB, DIV: div, DB: db };
+      ctx.waitUntil((async () => { if ((await getSettings(e2)).historyKeep) await purgeRun(e2, 'auto (cron)', 25e3); })().catch((e) => console.error('history keep', e)));
+    }
+  },
   async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const meter: Meter = { read: 0, written: 0, queries: 0 };
@@ -7112,11 +7329,11 @@ export default {
     const cors = corsHeaders(env, req);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     let heavyRelease: (() => void) | null = null;
+    let ck: string | null = null, cw = '';
+    const fly = { mine: false };
 
     try {
       const p = url.pathname.replace(/\/+$/, '');
-      // v177: the big dashboard reads wait their turn (a few at a time in this Worker) so D1 is not flooded at once
-      if (req.method === 'GET' && HEAVY_GET.has(p)) heavyRelease = await heavyGate();
       if (p !== '/api/health' && !env.DB) throw new HttpError(500, 'The D1 database is not bound to the Worker as DB (Settings → Bindings).');
       // which system: MAS Active (DB) or MAS Kreeda (DB_KREEDA); users and logins always come from DB
       {
@@ -7159,8 +7376,35 @@ export default {
         return stub.fetch(`https://hub/connect?u=${encodeURIComponent(s.u)}`, req);
       }
 
+      // v230: the same read for many users at once — worked out once, kept while nothing changed (see RCACHE_GET)
+      let served: Response | null = null;
+      if (req.method === 'GET' && RCACHE_GET.has(p)) {
+        const hh = req.headers.get('Authorization') || '';
+        const s = await verifyToken(env, hh.startsWith('Bearer ') ? hh.slice(7) : url.searchParams.get('token'));
+        if (s) {
+          const q = Array.from(url.searchParams.entries()).filter(([k]) => k !== 'token' && k !== '_').sort((a, b) => (a[0] + a[1] < b[0] + b[1] ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join('&');
+          ck = `${env.DIV || 'active'}|${s.role === 'editor' && s.app !== 'portal' ? 'u:' + s.u : s.role === 'editor' ? 'all' : 'all:' + (s.role === 'viewer' ? 'v' : 'x')}|${p}?${q}`;
+          cw = await wrevOf(env.DB);
+          const hit = rcache.get(ck);
+          if (hit && hit.w === cw && Date.now() - hit.at < RCACHE_MS) served = new Response(hit.body, { headers: { 'Content-Type': 'application/json', 'X-Cache': 'hit' } });
+          else {
+            // the same answer is being worked out for another user right now: wait for it (own timer, at most 12 s)
+            const until = Date.now() + 12e3;
+            while (!served && rflight.has(ck) && Date.now() - (rflight.get(ck) as number) < 30e3 && Date.now() < until) {
+              await nap(30 + Math.random() * 20);
+              const k = rcache.get(ck);
+              if (k && k.w === cw) served = new Response(k.body, { headers: { 'Content-Type': 'application/json', 'X-Cache': 'shared' } });
+            }
+            if (!served && !rflight.has(ck)) { rflight.set(ck, Date.now()); fly.mine = true; }
+          }
+        }
+      }
+      // v177: the big dashboard reads wait their turn (a few at a time in this Worker) so D1 is not flooded at once
+      if (!served && req.method === 'GET' && HEAVY_GET.has(p)) heavyRelease = await heavyGate();
+
       let res: Response;
-      if (p === '/api/health') {
+      if (served) res = served;
+      else if (p === '/api/health') {
         let db = 'missing';
         let users = 0;
         if (env.DB) { try { users = (await udb(env).prepare('SELECT COUNT(*) n FROM users').first<{ n: number }>())?.n ?? 0; db = 'ok'; } catch { db = 'no tables (run schema.sql)'; } }
@@ -7206,6 +7450,7 @@ export default {
             pickBinExcept: b.pickBinExcept === undefined ? (cur.pickBinExcept ?? 'FIXED') : String(b.pickBinExcept).toUpperCase().split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean).slice(0, 20).join(', '),
             zrollNeedsZinsr: b.zrollNeedsZinsr === undefined ? cur.zrollNeedsZinsr !== false : !!b.zrollNeedsZinsr,
             seasonTheme: b.seasonTheme === undefined ? cur.seasonTheme === true : !!b.seasonTheme,
+            historyKeep: b.historyKeep === undefined ? cur.historyKeep === true : !!b.historyKeep,
             seasonPick: b.seasonPick === undefined ? (cur.seasonPick || 'auto') : (/^(auto|pongal|nation|medin|avurudu|vesak|poson|esala|perahera|tea|vap|deepavali|christmas)$/.test(String(b.seasonPick)) ? String(b.seasonPick) : 'auto'),
             blockLocs: b.blockLocs === undefined ? (cur.blockLocs || []) : blockLocList(b.blockLocs),
             manualBlock: b.manualBlock === undefined ? cur.manualBlock : (() => {
@@ -7241,6 +7486,7 @@ export default {
       else if (p === '/api/pullplan' && req.method === 'GET') res = await handlePullPlan(env, req);
       else if (p === '/api/rounds') res = await handleRounds(env, req);
       else if (p === '/api/notify' || p === '/api/notify/read') res = await handleNotify(env, req, p);
+      else if (p === '/api/history-keep') res = await handleHistoryKeep(env, req);
       else if (p === '/api/repick') res = await handleRepick(env, req);
       else if (p === '/api/used') res = await handleUsed(env, req);
       else if (p === '/api/remark-report') res = await handleRemarkReport(env, req);
@@ -7340,10 +7586,25 @@ export default {
         res = json({ online: rows.map((r) => String(r.username)), users: rows.map((r) => ({ username: r.username, tabs: Number(r.tabs), at: new Date(Number(r.at)).toISOString() })), n: rows.length, today: rawDb ? await liveToday(rawDb) : null, budget: { level: budgetAcc.level, pct: budgetAcc.info ? Number(budgetAcc.info.pct) : null } });
       } else throw new HttpError(404, 'Not found.');
 
+      // v230: keep this answer for the next users (only a plain 200 that changed no data)
+      if (ck && fly.mine) {
+        if (res.status === 200 && !wroteData(meter, req.method)) {
+          const body = await res.clone().text();
+          rcache.delete(ck); rcache.set(ck, { w: cw, at: Date.now(), body });
+          while (rcache.size > RCACHE_MAX) rcache.delete(rcache.keys().next().value as string);
+        }
+        fly.mine = false; rflight.delete(ck);
+      }
       const h = new Headers(res.headers);
       Object.entries(cors).forEach(([k, v]) => h.set(k, v));
       h.set('x-d1-rows-read', String(meter.read)); h.set('x-d1-rows-written', String(meter.written)); h.set('x-d1-queries', String(meter.queries));
+      if (meter.tables?.size) h.set('x-d1-wtables', Array.from(meter.tables).join(','));
       liveAdd(rawDb, meter, ctx, epOf(req.method, p));
+      // v231: keep the last 30 days — once a day, after this answer has gone (nobody waits), when the Admin turned it on
+      if (ctx && env.DB && p !== '/api/health' && p !== '/api/auth/login' && p !== '/api/history-keep') {
+        const e2 = env;
+        ctx.waitUntil((async () => { if (await purgeDue(e2)) await purgeRun(e2, 'auto'); })().catch((e) => console.error('history keep', e)));
+      }
       return new Response(res.body, { status: res.status, headers: h });
     } catch (e) {
       let status = e instanceof HttpError ? e.status : 500;
@@ -7352,7 +7613,17 @@ export default {
       if (status === 500 && D1_BUSY.test(message)) { status = 503; message = 'The database is busy for a moment — please try again.'; }
       if (status === 500) console.error(e);
       return new Response(JSON.stringify({ error: message, ...(status === 503 ? { busy: true } : {}) }), { status, headers: { 'Content-Type': 'application/json', ...(status === 503 ? { 'Retry-After': '2' } : {}), ...cors } });
-    } finally { heavyRelease?.(); }
+    } finally {
+      heavyRelease?.();
+      if (fly.mine && ck) { fly.mine = false; rflight.delete(ck); }
+      // v230: real data changed — kept answers are not used any more (this system; and the other one too for users / logins)
+      if (wroteData(meter, req.method) && env.DB) {
+        try {
+          await bumpWrev(env.DB);
+          if (meter.tables?.has('users') && env.MAIN && env.MAIN !== env.DB) await bumpWrev(env.MAIN);
+        } catch { /* the 20 s limit still holds */ }
+      }
+    }
   },
 };
 

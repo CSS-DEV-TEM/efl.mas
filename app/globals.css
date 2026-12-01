@@ -2360,3 +2360,17 @@ html[data-season] .login-wrap .login-bg { opacity: .25; }
 /* v228: MAS Plan Portal access in Users & roles */
 .au-portal { display: inline-flex !important; flex-direction: row !important; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; cursor: pointer; }
 .au-portal input { width: auto !important; min-height: 0 !important; margin: 0; }
+/* v231: Settings → Data manage → Keep the last 30 days */
+.hk-card { margin-bottom: 16px; }
+.hk-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; }
+.hk-head h2 { margin: 0 0 4px; }
+.hk-switch { display: inline-flex !important; flex-direction: row !important; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; font-weight: 600; white-space: nowrap; }
+.hk-switch input { width: auto !important; min-height: 0 !important; margin: 0; }
+.hk-switch.on { border-color: var(--bad); color: var(--bad); background: var(--bad-soft); }
+.hk-prev { margin-top: 12px; display: grid; gap: 10px; }
+.hk-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.hk-kpis span { display: grid; gap: 2px; padding: 8px 12px; border-radius: 12px; background: var(--panel-2); min-width: 0; }
+.hk-kpis small { color: var(--ink-3); font-size: 11.5px; }
+.hk-kpis b { font-size: 15px; overflow-wrap: anywhere; }
+.hk-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+@media (max-width: 640px) { .hk-head { flex-direction: column; } }
