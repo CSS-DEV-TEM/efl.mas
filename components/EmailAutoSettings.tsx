@@ -9,9 +9,10 @@ import { askConfirm } from '@/lib/ask';
 
 export function gmailScript(o: { api: string; key: string; div: string; label: string }) {
   return `// MAS Email auto — Gmail script (${o.div === 'kreeda' ? 'MAS Kreeda' : 'MAS Active'})
-// 1. Gmail → a filter puts the label "${o.label}" on the mails with plans / reports (e.g. from the planners).
+// 1. The planner team's mail addresses: the system → Settings → Email auto (no Gmail filter or label needed).
 // 2. script.google.com → New project → paste this → Save → Run "setup" once (allow Gmail access).
-//    It runs every 5 minutes: sends the labelled mails' Excel files (a .zip too) to the system, replies all with the plan
+//    It runs every 5 minutes: reads the inbox (the last 3 days), sends the planner team's mails — their Excel files
+//    (a .zip too) and replies — to the system (the label "${o.label}" is put on them to show it), replies all with the plan
 //    report and the Pick ID, sends the replies (system / plant, OK NORMAL / OFFSITE, TALLY, DELETE) to the system, and
 //    replies all with the Packing List. One script for MAS Active and MAS Kreeda: each mail is asked which system.
 //    Which subject / reply for which task: the "Email guide" page of the system.
@@ -24,6 +25,11 @@ function setup() {
   ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('masAuto').timeBased().everyMinutes(5).create();
   if (!GmailApp.getUserLabelByName(LABEL)) GmailApp.createLabel(LABEL);
+  // v238: the seen list of the older script (too long for a property) starts again
+  PropertiesService.getScriptProperties().deleteProperty('seen');
+  // only mails that come from now on (older labelled mails are never sent in)
+  var pr = PropertiesService.getScriptProperties();
+  pr.setProperty('since', String(Date.now())); // setup = a new start: mails from now on
   masAuto();
 }
 function masAuto() { sendNew_(); replyDone_(); }
@@ -35,8 +41,12 @@ function call_(path, method, body) {
   if (r.getResponseCode() !== 200) throw new Error(path + ': ' + r.getResponseCode() + ' ' + r.getContentText().slice(0, 300));
   return JSON.parse(r.getContentText());
 }
+// the planner team's messages already sent in (a property holds 9 kB at most: the last 350)
 function seen_() { var p = PropertiesService.getScriptProperties().getProperty('seen'); return p ? JSON.parse(p) : []; }
-function setSeen_(a) { PropertiesService.getScriptProperties().setProperty('seen', JSON.stringify(a.slice(-800))); }
+function setSeen_(a) { PropertiesService.getScriptProperties().setProperty('seen', JSON.stringify(a.slice(-350))); }
+// "Name <a@b.com>" → a@b.com; "@efl.global" in the list = the whole domain
+function emailOf_(v) { var m = /<([^>]+)>/.exec(String(v)); return (m ? m[1] : String(v)).trim().toLowerCase(); }
+function fromOk_(list, from) { var e = emailOf_(from); return list.some(function (x) { return x.charAt(0) === '@' ? e.slice(-x.length) === x : e === x; }); }
 
 // the first line of a reply (above the quoted mail) answers the system's question: OK, ACTIVE <plant>, KREEDA <plant>,
 // OK NORMAL / OK OFFSITE, TALLY / NO TALLY … (the system reads it); DELETE / Cancel the Pick / මකන්න → the Pick is deleted
@@ -68,23 +78,29 @@ function filesOf_(m) {
 }
 
 function sendNew_() {
-  var label = GmailApp.getUserLabelByName(LABEL); if (!label) return;
+  var list = call_('/api/inbox/senders').list || [];
+  if (!list.length) { Logger.log('No planner team addresses yet — the system → Settings → Email auto.'); return; }
+  var label = GmailApp.getUserLabelByName(LABEL) || GmailApp.createLabel(LABEL);
   var seen = seen_();
   var me = Session.getActiveUser().getEmail();
-  label.getThreads(0, 30).forEach(function (th) {
+  var since = Number(PropertiesService.getScriptProperties().getProperty('since') || Date.now());
+  var sent = 0; // at most 5 mails with files a run (the rest next run) — the system is not flooded
+  GmailApp.search('newer_than:3d -in:spam -in:trash', 0, 50).forEach(function (th) {
     th.getMessages().forEach(function (m) {
       var id = m.getId(); if (seen.indexOf(id) >= 0) return;
-      var mine = m.getFrom().indexOf(me) >= 0;
-      // this script's own replies are never sent in (nor answered)
-      var own = mine && (firstLine_(m).indexOf(TAG_) === 0 || /^(Pick ID:|MAS Email auto|Please confirm|Plan report)/.test(firstLine_(m)));
-      if (own) { seen.push(id); return; }
+      if (m.getDate().getTime() < since) return;
+      // only the planner team (this script's own replies are never sent in, nor answered)
+      if (m.getFrom().indexOf(me) >= 0 && !fromOk_(list, m.getFrom())) return;
+      if (firstLine_(m).indexOf(TAG_) === 0 || !fromOk_(list, m.getFrom())) return;
       try {
         var files = filesOf_(m);
-        if (files.length) call_('/api/inbox/mail', 'post', { msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), files: files });
+        if (files.length && sent >= 5) return;
+        if (files.length) { call_('/api/inbox/mail', 'post', { msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), files: files }); sent++; Utilities.sleep(1500); }
         else {
           var c = cmdOf_(m);
           if (c) call_('/api/inbox/command', 'post', { cmd: c, text: firstLine_(m).slice(0, 300), msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject() });
         }
+        th.addLabel(label);
       } catch (e) { Logger.log(e); return; }
       seen.push(id);
     });
@@ -124,7 +140,20 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
   const [err, setErr] = useState('');
   const div = getDiv();
   const load = () => api<{ set: boolean; by: string | null; at: string | null }>('/api/inbox/key').then(setK).catch((e) => setErr(e instanceof Error ? e.message : 'Could not load.'));
-  useEffect(() => { void load(); }, []);
+  // v238: the planner team's addresses — only their mails are worked (no Gmail filter / label needed)
+  const [from, setFrom] = useState('');
+  const [fromSaved, setFromSaved] = useState<string[] | null>(null);
+  const [savingFrom, setSavingFrom] = useState(false);
+  useEffect(() => { void load(); void api<{ list: string[] }>('/api/inbox/from').then((r) => { setFromSaved(r.list); setFrom(r.list.join('\n')); }).catch(() => setFromSaved([])); }, []);
+  const saveFrom = async () => {
+    setSavingFrom(true);
+    try {
+      const r = await api<{ list: string[] }>('/api/inbox/from', { method: 'POST', body: { list: from } });
+      setFromSaved(r.list); setFrom(r.list.join('\n'));
+      toast(`${r.list.length} planner team address${r.list.length === 1 ? '' : 'es'} saved`);
+    } catch (e) { setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setSavingFrom(false); }
+  };
+  const fromDirty = fromSaved !== null && from.split(/[\s,;]+/).filter(Boolean).map((x) => x.toLowerCase()).join('\n') !== fromSaved.join('\n');
   const make = async () => {
     if (k?.set && !(await askConfirm('Make a new Email auto key? The old key stops working — put the new script in Gmail.'))) return;
     try { const r = await api<{ key: string }>('/api/inbox/key', { method: 'POST' }); setFresh(r.key); void load(); toast('Email auto key made — copy the script now (the key is shown only once).'); }
@@ -139,10 +168,10 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
   return (
     <section className="card set-card">
       <h2>Email auto</h2>
-      <p className="muted small">Plans and reports mailed to the planner&apos;s Gmail become a Pick by themselves: a Gmail script sends the mails with the label to the system, the <b>Email auto</b> page (open on one office PC) makes the Pick of the plan&apos;s plant and day and uploads the files; then the script <b>replies all with the plan report and the Pick ID</b>. When someone replies <b>OK</b> (or presses Confirm on the Email auto page), <b>Pick all matched</b> runs and the script replies all with the Packing List and a share link (only signed-in users can open it). <b>One script for MAS Active and MAS Kreeda:</b> each mail is asked which system and plant before anything is uploaded, and before the Pick runs: Normal or Offsite, cut roll tally or not.</p>
+      <p className="muted small">Plans and reports mailed to the planner&apos;s Gmail become a Pick by themselves: a Gmail script sends the <b>planner team&apos;s</b> mails (the addresses below) to the system, the <b>Email auto</b> page (open on one office PC) makes the Pick of the plan&apos;s plant and day and uploads the files; then the script <b>replies all with the plan report and the Pick ID</b>. When someone replies <b>OK</b> (or presses Confirm on the Email auto page), <b>Pick all matched</b> runs and the script replies all with the Packing List and a share link (only signed-in users can open it). <b>One script for MAS Active and MAS Kreeda:</b> each mail is asked which system and plant before anything is uploaded, and before the Pick runs: Normal or Offsite, cut roll tally or not.</p>
       <ol className="small ea-steps">
         <li>Make the key here and copy the script.</li>
-        <li>In the planner&apos;s Gmail: a filter that puts the label <b>{label || 'MAS-AUTO'}</b> on those mails.</li>
+        <li>Put the planner team&apos;s mail addresses below and Save (no Gmail filter or label needed).</li>
         <li><a href="https://script.google.com" target="_blank" rel="noreferrer">script.google.com</a> → New project → paste → Save → run <b>setup</b> once (allow access).</li>
         <li>Open <b>Email auto</b> (menu) on an office PC and turn it on.</li>
         <li>Which subject / reply for which task (new Pick, OK, DELETE, manual pick, Packing List, .zip): the <a href="/mail-guide/">Email guide</a> page.</li>
@@ -155,7 +184,14 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
           {k?.set && <button className="btn danger" onClick={() => void remove()}>Remove</button>}
         </span>
       </div>
-      <label className="set-row"><span><b>Gmail label</b><small>The script works the mails with this label.</small></span><input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} style={{ maxWidth: 220 }} /></label>
+      <div className="set-row ea-from">
+        <span><b>Planner team addresses</b><small>One per line (or comma). Only mails from these are worked and answered — anyone else&apos;s mail is left alone. <code>@efl.global</code> = everyone at that domain.{fromSaved ? ` Saved: ${fromSaved.length}.` : ''}</small></span>
+        <span style={{ display: 'grid', gap: 8, minWidth: 260, flex: 1, maxWidth: 420 }}>
+          <textarea value={from} onChange={(e) => setFrom(e.target.value)} rows={6} placeholder={'janithaa@efl.global\nisankaw@efl.global'} aria-label="Planner team addresses" />
+          <button className="btn primary" disabled={savingFrom || !fromDirty} onClick={() => void saveFrom()}>{savingFrom ? 'Saving…' : 'Save addresses'}</button>
+        </span>
+      </div>
+      <label className="set-row"><span><b>Gmail label</b><small>The script puts this label on the mails it worked (to see them in Gmail).</small></span><input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} style={{ maxWidth: 220 }} /></label>
       {fresh && (
         <div className="ea-script">
           <div className="notice warn small">Copy it now — the key is shown only this once. Keep it private: anyone with it can send files into the system.</div>
