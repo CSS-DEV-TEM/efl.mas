@@ -1,0 +1,168 @@
+'use client';
+/**
+ * v232: Settings → Email auto (Admin). The Email auto key (only shown once — the system keeps its hash) and the Gmail script
+ * (Google Apps Script) with this system's address, the key and the label filled in, to paste in the planner's Gmail.
+ */
+import { useEffect, useState } from 'react';
+import { API_URL, api, getDiv } from '@/lib/api';
+import { askConfirm } from '@/lib/ask';
+
+export function gmailScript(o: { api: string; key: string; div: string; label: string }) {
+  return `// MAS Email auto — Gmail script (${o.div === 'kreeda' ? 'MAS Kreeda' : 'MAS Active'})
+// 1. Gmail → a filter puts the label "${o.label}" on the mails with plans / reports (e.g. from the planners).
+// 2. script.google.com → New project → paste this → Save → Run "setup" once (allow Gmail access).
+//    It runs every 5 minutes: sends the labelled mails' Excel files (a .zip too) to the system, replies all with the plan
+//    report and the Pick ID, sends the replies (system / plant, OK NORMAL / OFFSITE, TALLY, DELETE) to the system, and
+//    replies all with the Packing List. One script for MAS Active and MAS Kreeda: each mail is asked which system.
+//    Which subject / reply for which task: the "Email guide" page of the system.
+const API = '${o.api}';
+const KEY = '${o.key}';
+const DIV = '${o.div}';
+const LABEL = '${o.label}';
+
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('masAuto').timeBased().everyMinutes(5).create();
+  if (!GmailApp.getUserLabelByName(LABEL)) GmailApp.createLabel(LABEL);
+  masAuto();
+}
+function masAuto() { sendNew_(); replyDone_(); }
+
+function call_(path, method, body) {
+  var o = { method: method || 'get', headers: { 'X-Inbox-Key': KEY, 'X-Div': DIV }, muteHttpExceptions: true };
+  if (body) { o.contentType = 'application/json'; o.payload = JSON.stringify(body); }
+  var r = UrlFetchApp.fetch(API + path, o);
+  if (r.getResponseCode() !== 200) throw new Error(path + ': ' + r.getResponseCode() + ' ' + r.getContentText().slice(0, 300));
+  return JSON.parse(r.getContentText());
+}
+function seen_() { var p = PropertiesService.getScriptProperties().getProperty('seen'); return p ? JSON.parse(p) : []; }
+function setSeen_(a) { PropertiesService.getScriptProperties().setProperty('seen', JSON.stringify(a.slice(-800))); }
+
+// the first line of a reply (above the quoted mail) answers the system's question: OK, ACTIVE <plant>, KREEDA <plant>,
+// OK NORMAL / OK OFFSITE, TALLY / NO TALLY … (the system reads it); DELETE / Cancel the Pick / මකන්න → the Pick is deleted
+function firstLine_(m) {
+  return m.getPlainBody().split(/\\r?\\n/).map(function (l) { return l.trim(); }).filter(function (l) { return l; })[0] || '';
+}
+// every reply of this script starts with this line — so the script never answers itself
+var TAG_ = '[MAS Email auto]';
+function cmdOf_(m) {
+  var f = firstLine_(m), sub = m.getSubject();
+  if (/^(delete|cancel\\s+(the\\s+)?pick|මකන්න|delete\\s+pick)(\\s|[.!,]|$)/i.test(f) || /^\\s*delete\\b/i.test(sub)) return 'delete';
+  return f || sub ? 'reply' : '';
+}
+var EXCEL_ = /\\.(xlsx|xls|xlsm|csv)$/i;
+// the mail's Excel files — the ones inside a .zip too
+function filesOf_(m) {
+  var out = [];
+  m.getAttachments({ includeInlineImages: false }).forEach(function (a) {
+    var n = a.getName();
+    if (EXCEL_.test(n)) out.push(a.copyBlob().setName(n));
+    else if (/\\.zip$/i.test(n)) {
+      try {
+        var z = a.copyBlob(); z.setContentType('application/zip');
+        Utilities.unzip(z).forEach(function (u) { var un = String(u.getName()).split('/').pop(); if (EXCEL_.test(un) && un.indexOf('~$') !== 0 && String(u.getName()).indexOf('__MACOSX') < 0) out.push(u.setName(un)); });
+      } catch (e) { Logger.log('zip ' + n + ': ' + e); }
+    }
+  });
+  return out.map(function (b) { return { name: b.getName(), mime: b.getContentType() || 'application/octet-stream', b64: Utilities.base64Encode(b.getBytes()) }; });
+}
+
+function sendNew_() {
+  var label = GmailApp.getUserLabelByName(LABEL); if (!label) return;
+  var seen = seen_();
+  var me = Session.getActiveUser().getEmail();
+  label.getThreads(0, 30).forEach(function (th) {
+    th.getMessages().forEach(function (m) {
+      var id = m.getId(); if (seen.indexOf(id) >= 0) return;
+      var mine = m.getFrom().indexOf(me) >= 0;
+      // this script's own replies are never sent in (nor answered)
+      var own = mine && (firstLine_(m).indexOf(TAG_) === 0 || /^(Pick ID:|MAS Email auto|Please confirm|Plan report)/.test(firstLine_(m)));
+      if (own) { seen.push(id); return; }
+      try {
+        var files = filesOf_(m);
+        if (files.length) call_('/api/inbox/mail', 'post', { msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), files: files });
+        else {
+          var c = cmdOf_(m);
+          if (c) call_('/api/inbox/command', 'post', { cmd: c, text: firstLine_(m).slice(0, 300), msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject() });
+        }
+      } catch (e) { Logger.log(e); return; }
+      seen.push(id);
+    });
+  });
+  setSeen_(seen);
+}
+
+function replyDone_() {
+  call_('/api/inbox/outbox').mails.forEach(function (x) {
+    var m = null; try { m = GmailApp.getMessageById(x.msg_id); } catch (e) { m = null; }
+    if (m) {
+      var opts = { attachments: (x.att || []).map(function (a) { var d = call_('/api/inbox/pldata?id=' + a.id); return Utilities.newBlob(Utilities.base64Decode(d.b64), d.mime, d.name); }) };
+      var ids = (x.picks || []).map(function (p) { return (p.pick_id || '') + ' (' + p.rid + ')'; }).join(', ');
+      var head = ids ? 'Pick ID: ' + ids + '\\n\\n' : '';
+      var body = x.status === 'error'
+        ? 'MAS Email auto could not finish this mail:\\n' + (x.note || '') + '\\n\\nFix it and send again, or finish it on the Uploads page.'
+        : x.ask
+        ? head + (x.err ? 'Your reply was not clear: ' + x.err + '\\n\\n' : '') + x.ask
+        : x.status === 'confirm'
+        ? head + 'Plan report attached. ' + (x.note || '') + '\\n\\nTo run Pick all matched, reply to this mail with: OK\\nTo delete this Pick, reply with: DELETE'
+        : x.status === 'deleted'
+        ? head + (x.note || 'The Pick was deleted.')
+        : head + (x.pl_name ? 'Packing List attached: ' + x.pl_name + '\\n' : '') + (x.note || '') + (x.link ? '\\n\\nOpen it in the system: ' + x.link : '');
+      body = TAG_ + '\\n' + body + (x.menu ? '\\n' + x.menu : '');
+      if (x.status === 'error') m.reply(body, opts); else m.replyAll(body, opts);
+    }
+    call_('/api/inbox/sent', 'post', { id: x.id });
+  });
+}
+`;
+}
+
+export default function EmailAutoSettings({ toast }: { toast: (m: string) => void }) {
+  const [k, setK] = useState<{ set: boolean; by: string | null; at: string | null } | null>(null);
+  const [fresh, setFresh] = useState('');
+  const [label, setLabel] = useState('MAS-AUTO');
+  const [err, setErr] = useState('');
+  const div = getDiv();
+  const load = () => api<{ set: boolean; by: string | null; at: string | null }>('/api/inbox/key').then(setK).catch((e) => setErr(e instanceof Error ? e.message : 'Could not load.'));
+  useEffect(() => { void load(); }, []);
+  const make = async () => {
+    if (k?.set && !(await askConfirm('Make a new Email auto key? The old key stops working — put the new script in Gmail.'))) return;
+    try { const r = await api<{ key: string }>('/api/inbox/key', { method: 'POST' }); setFresh(r.key); void load(); toast('Email auto key made — copy the script now (the key is shown only once).'); }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Could not make the key.'); }
+  };
+  const remove = async () => {
+    if (!(await askConfirm('Remove the Email auto key? The Gmail script stops working.'))) return;
+    try { await api('/api/inbox/key', { method: 'DELETE' }); setFresh(''); void load(); toast('Email auto key removed'); }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Could not remove.'); }
+  };
+  const script = fresh ? gmailScript({ api: API_URL, key: fresh, div, label: label.trim() || 'MAS-AUTO' }) : '';
+  return (
+    <section className="card set-card">
+      <h2>Email auto</h2>
+      <p className="muted small">Plans and reports mailed to the planner&apos;s Gmail become a Pick by themselves: a Gmail script sends the mails with the label to the system, the <b>Email auto</b> page (open on one office PC) makes the Pick of the plan&apos;s plant and day and uploads the files; then the script <b>replies all with the plan report and the Pick ID</b>. When someone replies <b>OK</b> (or presses Confirm on the Email auto page), <b>Pick all matched</b> runs and the script replies all with the Packing List and a share link (only signed-in users can open it). <b>One script for MAS Active and MAS Kreeda:</b> each mail is asked which system and plant before anything is uploaded, and before the Pick runs: Normal or Offsite, cut roll tally or not.</p>
+      <ol className="small ea-steps">
+        <li>Make the key here and copy the script.</li>
+        <li>In the planner&apos;s Gmail: a filter that puts the label <b>{label || 'MAS-AUTO'}</b> on those mails.</li>
+        <li><a href="https://script.google.com" target="_blank" rel="noreferrer">script.google.com</a> → New project → paste → Save → run <b>setup</b> once (allow access).</li>
+        <li>Open <b>Email auto</b> (menu) on an office PC and turn it on.</li>
+        <li>Which subject / reply for which task (new Pick, OK, DELETE, manual pick, Packing List, .zip): the <a href="/mail-guide/">Email guide</a> page.</li>
+      </ol>
+      {err && <div className="notice bad">{err}</div>}
+      <div className="set-row">
+        <span><b>Key</b><small>{k?.set ? `Made by ${k.by} · ${k.at ? new Date(k.at).toLocaleString() : ''}` : 'No key yet.'}</small></span>
+        <span style={{ display: 'flex', gap: 8 }}>
+          <button className="btn primary" onClick={() => void make()}>{k?.set ? 'Make a new key' : 'Make the key'}</button>
+          {k?.set && <button className="btn danger" onClick={() => void remove()}>Remove</button>}
+        </span>
+      </div>
+      <label className="set-row"><span><b>Gmail label</b><small>The script works the mails with this label.</small></span><input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} style={{ maxWidth: 220 }} /></label>
+      {fresh && (
+        <div className="ea-script">
+          <div className="notice warn small">Copy it now — the key is shown only this once. Keep it private: anyone with it can send files into the system.</div>
+          <textarea readOnly value={script} rows={16} onFocus={(e) => e.currentTarget.select()} aria-label="Gmail script" />
+          <button className="btn primary" onClick={() => { void navigator.clipboard?.writeText(script); toast('Gmail script copied'); }}>Copy the script</button>
+        </div>
+      )}
+    </section>
+  );
+}

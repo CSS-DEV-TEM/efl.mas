@@ -222,6 +222,8 @@ export default function Shell({ children, admin, allowGuest }: { children: React
     { href: '/dispatch/', label: 'Pick & Dispatch', hint: 'pick workspace packing list history' },
     { href: '/data/', label: 'Data', hint: 'tables' },
     { href: '/remark-report/', label: 'Remark report', hint: 'remarks plan picked auto manual excel date range' },
+    { href: '/auto/', label: 'Email auto', hint: 'gmail mail plan reports auto pick packing list reply' },
+    { href: '/mail-guide/', label: 'Email guide', hint: 'mail subject which task delete ok zip manual pick packing list' },
     { href: '/inventory/', label: 'Inventory', hint: 'SAP Korber reconciliation' },
     { href: '/plan-check/', label: 'Plan Check', hint: 'sent check pick diagnosis' },
     ...(user.role === 'admin' ? [{ href: '/settings/', label: 'Settings', hint: 'users backup' }] : []),

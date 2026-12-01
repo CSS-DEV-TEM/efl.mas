@@ -18,6 +18,15 @@ type View = 'all' | 'pending' | 'possible' | 'tn' | 'qiblock';
 
 /** The Pick's plan report as an Excel file — the same sheet and columns as the "ASIALLINE-23" workbook. */
 export async function downloadPlanReport(r: PlanReportRes) {
+  const { XLSX, wb } = await planReportBook(r);
+  XLSX.writeFile(wb, `${r.name}.xlsx`, { cellStyles: true });
+}
+/** v233: the same workbook as bytes (Email auto sends it with the mail reply) */
+export async function planReportBytes(r: PlanReportRes) {
+  const { XLSX, wb } = await planReportBook(r);
+  return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', cellStyles: true }) as ArrayBuffer);
+}
+async function planReportBook(r: PlanReportRes) {
   const XLSX = await import('xlsx-js-style');
   const head = ['UNIC', 'SO', 'LI', 'ITEM CODE', 'DATE', 'QTY', 'AVALABALE', 'ALRADY SEND', 'Pending', 'POSIBAL PENDING', 'QI', 'BLOCK', 'TRANSFER NOTE', 'TN-UR', 'PICKED (system)', 'BALANCE (system)', 'ASSIGNED (system)'];
   const num = (v: string) => (/^\d{1,15}$/.test(v) ? Number(v) : v);
@@ -50,7 +59,7 @@ export async function downloadPlanReport(r: PlanReportRes) {
   pp.forEach((_, i) => { const a = XLSX.utils.encode_cell({ r: i + 1, c: 3 }); if (ws2[a] && typeof ws2[a].v === 'number') ws2[a].z = 'dd/mm/yyyy'; });
   ws2['!cols'] = [13, 6, 12, 11, 11, 12, 15, 13, 13, 15, 10].map((w) => ({ wch: w }));
   XLSX.utils.book_append_sheet(wb, ws2, 'POSIBAL PENDING');
-  XLSX.writeFile(wb, `${r.name}.xlsx`, { cellStyles: true });
+  return { XLSX, wb };
 }
 
 /** The plan report of a Pick ("ASIALLINE-23"), every column from the Pick's reports — on screen and as Excel. */

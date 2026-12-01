@@ -13,47 +13,10 @@ import { createPortal } from 'react-dom';
 import { api } from '@/lib/api';
 import { fmt } from '@/lib/calc';
 import { readWorkbook } from '@/lib/mapping';
-import { findTable } from '@/lib/pick';
+import { checkUsed, chosenRows, flagsOf, korberPicked, r3, readPL, type UsedPlan } from '@/lib/usedpallets';
 
-const hn = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 interface Batch { batch: string; file_name: string; by_user: string; at: string; n: number; qty: number }
-type Grid = unknown[][];
-const num = (v: unknown) => { const n = typeof v === 'number' ? v : Number(String(v ?? '').replace(/,/g, '').trim()); return Number.isFinite(n) ? n : 0; };
-const r3 = (x: number) => Math.round(x * 1000) / 1000;
-interface PlRow { pallet: string; item: string; lot: string; qty: number }
-interface PlSheet { name: string; pickId: string; hj: string; rows: PlRow[] }
-type Flag = '' | 'used' | 'sys' | 'dup';
-interface Plan { file: string; sheets: (PlSheet & { known: boolean; on: boolean })[]; info: Record<string, { sys: number; used: number; korber: number | null; sysQ?: number[]; usedQ?: number[] }> }
-
-/** a Packing List workbook: every sheet's pallet rows (under each "Pallet … Actual Qty" header; the SAP rows under them have
- *  no Actual Qty and are skipped). null = not a Packing List (a Korber Inventory file). */
-function readPL(sheets: { name: string; grid: Grid }[]): PlSheet[] | null {
-  const out: PlSheet[] = [];
-  let isPl = false;
-  for (const s of sheets) {
-    let pickId = '', hj = '', heads = 0;
-    for (let i = 0; i < Math.min(8, s.grid.length); i++) (s.grid[i] || []).forEach((c, j) => {
-      const h = hn(c);
-      if (h === 'pick id') pickId = String(s.grid[i + 1]?.[j] ?? '').trim();
-      if (h === 'hj pick') hj = String(s.grid[i + 1]?.[j] ?? '').trim();
-      if (h === 'total qty') isPl = true;
-    });
-    if (/packing\s*list/i.test(s.name)) isPl = true;
-    let col: { pi: number; qi: number; ii: number; di: number; li: number } | null = null;
-    const rows: PlRow[] = [];
-    for (const r of s.grid) {
-      const h = (r || []).map(hn);
-      if (h.includes('pallet') && h.includes('actual qty')) { heads++; col = { pi: h.indexOf('pallet'), qi: h.indexOf('actual qty'), ii: h.indexOf('item number'), di: h.indexOf('display item number'), li: h.indexOf('lot number') }; continue; }
-      if (!col) continue;
-      const pallet = String(r[col.pi] ?? '').trim().toUpperCase(), qty = num(r[col.qi]);
-      const item = String((col.di >= 0 && r[col.di]) || (col.ii >= 0 ? r[col.ii] : '') || '').trim();
-      if (pallet && qty > 0 && item) rows.push({ pallet, item, lot: col.li >= 0 ? String(r[col.li] ?? '').trim() : '', qty: r3(qty) });
-    }
-    if (heads > 1) isPl = true;
-    if (rows.length) out.push({ name: s.name, pickId, hj, rows });
-  }
-  return isPl && out.length ? out : null;
-}
+type Plan = UsedPlan;
 
 export default function UsedPallets({ canEdit, toast, onChanged }: { canEdit: boolean; toast: (m: string) => void; onChanged?: () => void }) {
   const [list, setList] = useState<Batch[] | null>(null);
@@ -73,42 +36,18 @@ export default function UsedPallets({ canEdit, toast, onChanged }: { canEdit: bo
       // v220: a Korber Inventory file goes through the same check window (no browser confirm box — a browser that blocks
       // those boxes made the upload do nothing)
       if (!pl) {
-        const t = findTable(sheets, 'korber');
-        if (!t) throw new Error(`${f.name} does not look like a Korber Inventory or a Packing List: no header row with Pallet, Item Number, Actual Qty.`);
-        const h = t.header.map(hn);
-        const pi = h.indexOf('pallet'), qi = h.indexOf('actual qty'), ii = h.indexOf('item number'), di = h.indexOf('display item number'), li = h.indexOf('lot number');
-        const rows = t.rows.map((r) => ({ pallet: String(r[pi] ?? '').trim().toUpperCase(), item: String((di >= 0 && r[di]) || r[ii] || '').trim(), lot: li >= 0 ? String(r[li] ?? '').trim() : '', qty: r3(num(r[qi])) })).filter((r) => r.pallet && r.qty > 0);
-        if (!rows.length) throw new Error(`${f.name}: no pallet with an Actual Qty above 0.`);
-        pl = [{ name: t.sheet || 'Korber', pickId: '', hj: '', rows }];
+        const k = korberPicked(sheets);
+        if (!k) throw new Error(`${f.name} does not look like a Korber Inventory or a Packing List: no header row with Pallet, Item Number, Actual Qty.`);
+        if (!k.length) throw new Error(`${f.name}: no pallet with an Actual Qty above 0.`);
+        pl = k;
       }
       if (pl) {
-        const all = pl.flatMap((x) => x.rows);
-        const ck = await api<{ pallets: Plan['info']; picks: { uid: string }[] }>('/api/used', { method: 'POST', body: { check: true, rows: all.map((r) => ({ pallet: r.pallet })), pickIds: pl.map((x) => x.pickId).filter(Boolean) } });
-        const known = new Set(ck.picks.map((x) => x.uid.toUpperCase()));
-        setPlan({ file: f.name, info: ck.pallets, sheets: pl.map((x) => ({ ...x, known: !!x.pickId && known.has(x.pickId.toUpperCase()), on: !(x.pickId && known.has(x.pickId.toUpperCase())) })) });
+        setPlan(await checkUsed(f.name, pl));
         return;
       }
     } catch (e) { toast(e instanceof Error ? e.message : 'Could not upload.'); }
     finally { setBusy(false); }
   };
-  // v219: never a duplicate — a row whose pallet and QTY the system has already (an earlier upload, a system pick, all the
-  // pallet's system picks together) or that is the same as an earlier row of the ticked sheets is always left out
-  const flagsOf = (p: Plan) => {
-    const out = new Map<PlRow, Flag>();
-    const same = (a: number, b: number) => Math.abs(a - b) <= 0.0005;
-    const seen = new Map<string, number[]>();
-    for (const x of p.sheets) for (const r of x.rows) {
-      const inf = p.info[r.pallet];
-      let f: Flag = '';
-      if (inf?.usedQ?.some((q) => same(q, r.qty))) f = 'used';
-      else if (inf && (inf.sysQ?.some((q) => same(q, r.qty)) || (inf.sys > 1e-9 && same(inf.sys, r.qty)))) f = 'sys';
-      else if (x.on && (seen.get(r.pallet) ?? []).some((q) => same(q, r.qty))) f = 'dup';
-      if (x.on && !f) seen.set(r.pallet, [...(seen.get(r.pallet) ?? []), r.qty]);
-      out.set(r, f);
-    }
-    return out;
-  };
-  const chosenRows = (p: Plan) => { const fl = flagsOf(p); return p.sheets.filter((x) => x.on).flatMap((x) => x.rows.filter((r) => !fl.get(r))); };
   const savePl = async () => {
     if (!plan) return;
     const rows = chosenRows(plan);
@@ -171,7 +110,7 @@ export default function UsedPallets({ canEdit, toast, onChanged }: { canEdit: bo
                     <tr key={x.name} className={x.on ? '' : 'off'}>
                       <td><input type="checkbox" aria-label={`Save ${x.name}`} checked={x.on} onChange={() => setPlan((p) => p && { ...p, sheets: p.sheets.map((y, j) => (j === i ? { ...y, on: !y.on } : y)) })} /></td>
                       <td>{x.name}</td><td>{x.hj || '—'}</td>
-                      <td>{x.pickId ? <>{x.pickId}{x.known && <span className="pill warn" style={{ marginLeft: 6 }}>this system&apos;s Pick — counted already</span>}</> : '—'}</td>
+                      <td>{x.pickId && x.pickId !== '0' ? x.pickId : '—'}{x.known && <span className="pill warn" style={{ marginLeft: 6 }}>{x.pickId && x.pickId !== '0' ? 'this system\u2019s Pick' : 'part of this system\u2019s Packing List'} — counted already</span>}</td>
                       <td className="n">{fmt(new Set(x.rows.map((r) => r.pallet)).size)}</td><td className="n">{fmt(x.rows.reduce((t, r) => t + r.qty, 0), 2)}</td>
                       <td>{f ? `${f} row${f === 1 ? '' : 's'}` : '—'}</td>
                     </tr>

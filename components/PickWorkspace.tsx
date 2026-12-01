@@ -40,7 +40,7 @@ function pendingWhy(l: LineP): string {
 }
 
 /** Pick tab of the Dispatch page: the three pick reports, Ready-to-pull lines with Pick, and the pick history / Packing List. */
-export default function PickWorkspace({ week, rows, canEdit, toast, reload, label, plant }: { week: string; rows: LineP[]; canEdit: boolean; toast: (m: string) => void; reload: () => void; /** what is on screen, e.g. "20 Oct · ASIALINE Pick 2" */ label?: string; /** a week plan: one plant of it */ plant?: string }) {
+export default function PickWorkspace({ week, rows, canEdit, toast, reload, label, plant, bot }: { week: string; rows: LineP[]; canEdit: boolean; toast: (m: string) => void; reload: () => void; /** v232: the Email auto page runs Pick all matched and makes the Packing List (no OK box) */ bot?: BotJob; /** what is on screen, e.g. "20 Oct · ASIALINE Pick 2" */ label?: string; /** a week plan: one plant of it */ plant?: string }) {
   const [status, setStatus] = useState<{ counts: { src: string; n: number }[]; uploads: { src: string; file_name: string | null; row_count: number; uploaded_by: string; uploaded_at: string }[]; reports?: { src: string; uses: 'own' | 'shared' | 'none' | 'all'; all?: { file_name: string | null; uploaded_by: string; uploaded_at: string; expires: string; row_count: number } | null }[] } | null>(null);
   const [busy, setBusy] = useState<PickSrc | null>(null);
   const [scope, setScope] = useState<'pending' | 'ready' | 'open' | 'picked' | 'done' | 'hold' | 'manual' | 'possible'>('pending');
@@ -350,7 +350,7 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
   const [autoBal, setAutoBal] = useState(false);
   useEffect(() => { try { setAutoBal(localStorage.getItem(autoKey) === '1'); } catch { setAutoBal(false); } }, [autoKey]);
   const flipAuto = (v: boolean) => { setAutoBal(v); try { if (v) localStorage.setItem(autoKey, '1'); else localStorage.removeItem(autoKey); } catch { /* this tab only */ } };
-  const runAllRef = useRef<(o?: { auto?: number }) => Promise<void>>();
+  const runAllRef = useRef<(o?: { auto?: number; bot?: boolean; kind?: 'normal' | 'offsite'; tally?: boolean }) => Promise<BotRun | void>>();
   const autoBusy = useRef(false);
   useEffect(() => {
     if (!autoBal || runActive || !ridKey) return;
@@ -371,11 +371,13 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoBal, rows, runActive, ridKey, closedRefs]);
-  const runAll = async (opt: { auto?: number } = {}) => {
-    const kindNow: 'normal' | 'offsite' = autoRules.allowOffsite && autoKind === 'offsite' ? 'offsite' : 'normal';
+  const runAll = async (opt: { auto?: number; bot?: boolean; kind?: 'normal' | 'offsite'; tally?: boolean } = {}): Promise<BotRun | void> => {
+    // v232: the Email auto page (bot) picks as the system's default kind (Settings → Pick rules); a person as chosen on screen
+    // v235: or as the mail chose (Normal / Offsite)
+    const kindNow: 'normal' | 'offsite' = opt.bot ? (opt.kind ?? (autoRules.allowOffsite && autoRules.defaultPickKind === 'offsite' ? 'offsite' : 'normal')) : autoRules.allowOffsite && autoKind === 'offsite' ? 'offsite' : 'normal';
     const targets = rows.filter((l) => !isDone(l) && todo(l) > 1e-9 && !l.hold && !closedRefs.has(lineRef(l)));
-    if (!targets.length) { if (!opt.auto) toast('No open line with UR to pick in this Pick.'); return; }
-    if (!opt.auto && !await askConfirm(`${kindNow === 'offsite' ? 'OFFSITE' : 'NORMAL'} — pick every All-match roll for ${targets.length} open line${targets.length === 1 ? '' : 's'} of ${label || week}?\n\n${kindNow === 'offsite' ? 'Offsite: the last roll of each line is cut to the exact QTY (never over the plan, never closed short).' : 'Normal: the last roll is cut to the QTY, then each cut roll\'s balance is tallied to another SO line that can take it (same Material and LI, SO Plant, UR, a ZINSR lot with the roll\'s Vendor Batch).'}\n\nOnly rolls where everything matches are picked (as the system selects them, the last roll cut to the QTY) — also a roll SAP lists in the lots of several SO lines, up to each line's ZINSR lot QTY (a cut roll's balance first). Lines that need a check or a manual roll are left for you under “Needs manual” — the Smart suggestion shows there, you choose.\n\nKeep this tab open while it runs. If the network drops it waits and goes on by itself.`)) return;
+    if (!targets.length) { if (!opt.auto) toast('No open line with UR to pick in this Pick.'); return { picked: 0, manual: 0, lines: 0, kind: kindNow }; }
+    if (!opt.auto && !opt.bot && !await askConfirm(`${kindNow === 'offsite' ? 'OFFSITE' : 'NORMAL'} — pick every All-match roll for ${targets.length} open line${targets.length === 1 ? '' : 's'} of ${label || week}?\n\n${kindNow === 'offsite' ? 'Offsite: the last roll of each line is cut to the exact QTY (never over the plan, never closed short).' : 'Normal: the last roll is cut to the QTY, then each cut roll\'s balance is tallied to another SO line that can take it (same Material and LI, SO Plant, UR, a ZINSR lot with the roll\'s Vendor Batch).'}\n\nOnly rolls where everything matches are picked (as the system selects them, the last roll cut to the QTY) — also a roll SAP lists in the lots of several SO lines, up to each line's ZINSR lot QTY (a cut roll's balance first). Lines that need a check or a manual roll are left for you under “Needs manual” — the Smart suggestion shows there, you choose.\n\nKeep this tab open while it runs. If the network drops it waits and goes on by itself.`)) return;
     stopRef.current = false;
     // v203: a run of Pick all matched — the first one keeps each line's UR / QI / Block (first UR); after new reports it is a balance pick
     // (v212: Auto balance pick has started its run already)
@@ -404,7 +406,7 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
     setRun({ total: targets.length, done: 0, cur: '', res: [], finished: false });
     hudFeed.current = [];
     hud({ t: 'start', kind: kindNow, label: label || week, lines: targets.map((l) => ({ so: l.so, li: String(l.li), item: l.item })) });
-    if (!opt.auto) setHudOpen(true);
+    if (!opt.auto && !opt.bot) setHudOpen(true);
     const task = startTask(opt.auto ? 'Auto balance pick' : 'Pick all matched', '', targets.length);
     try {
       for (let i = 0; i < targets.length; i++) {
@@ -466,7 +468,7 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
         task.set(i + 1, undefined, `${l.so} / ${l.li}`);
       }
       // Normal: the balance of each roll cut in this run is tallied (to another SO line that can take it)
-      if (kindNow === 'normal' && newReqs.length && !stopRef.current) {
+      if (kindNow === 'normal' && newReqs.length && !stopRef.current && opt.tally !== false) {
         task.step('tallying cut roll balances');
         setRun((r) => r && { ...r, cur: 'Tallying cut roll balances…' });
         try {
@@ -496,8 +498,27 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
     toast(`${opt.auto ? `Auto balance pick (${runLabel(opt.auto)})` : 'Pick all matched'}: ${n} line${n === 1 ? '' : 's'} picked, ${res.length - n} left for manual${stopRef.current ? ' — stopped; press Pick all matched again to go on' : ''}`);
     reload(); setHistKey((k) => k + 1);
     if (!opt.auto) { setScope('manual'); setByView('lines'); }
+    return { picked: n, manual: res.filter((x) => x.id !== -1).length - n, lines: targets.length, kind: kindNow };
   };
   runAllRef.current = runAll;
+  // v232: the Email auto page — when the rows of its Pick are here: Pick all matched (no OK box), then that Pick's Packing List
+  const botSeen = useRef(0);
+  useEffect(() => {
+    if (!bot || bot.run === botSeen.current || runActive || !rows.length) return;
+    botSeen.current = bot.run;
+    void (async () => {
+      try {
+        const r = await runAllRef.current?.({ bot: true, kind: bot.kind, tally: bot.tally });
+        // the plan lines and the pick history are read again after the run; the Packing List is made from the server's pick history
+        await new Promise((ok) => setTimeout(ok, 1500));
+        let pl: Awaited<ReturnType<DayPL['run']>> = null;
+        for (let i = 0; i < 20 && !plApi.current; i++) await new Promise((ok) => setTimeout(ok, 500));
+        if (plApi.current) pl = await plApi.current.run(bot.day, bot.pl?.length ? bot.pl : week, { tally: bot.tally });
+        bot.onDone({ run: (r as BotRun) || { picked: 0, manual: 0, lines: 0, kind: 'normal' }, pl });
+      } catch (e) { bot.onDone({ run: { picked: 0, manual: 0, lines: 0, kind: 'normal' }, pl: null, error: e instanceof Error ? e.message : 'failed' }); }
+    })();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bot?.run, rows.length, runActive]);
   // Pick Hold: put a line on hold (a reason) or release it; a held line cannot be picked
   const [holding, setHolding] = useState<LineP | null>(null);
   const setHold = async (l: LineP, reason: string | null) => {
@@ -1679,7 +1700,10 @@ function KorberChooser({ item, rid, batches, lineKey, roll, title, taken, mine =
 /** The day chosen in the pick history: kept when the card reloads after a change (cancel, tally, …). */
 let histDay = '';
 /** v155 Day end: the Packing List of a day built without saving it (the Day end report takes its sheets) */
-export type DayPL = { run: (day: string) => Promise<{ wb: ReturnType<typeof packingListWorkbook>; file: string; issues: number; picks: number; tallied: number } | null> };
+export type DayPL = { run: (day: string, rid?: string | string[], o?: { tally?: boolean }) => Promise<{ wb: ReturnType<typeof packingListWorkbook>; file: string; issues: number; picks: number; tallied: number } | null> };
+/** v232: what the Email auto page gets back */
+export interface BotRun { picked: number; manual: number; lines: number; kind: 'normal' | 'offsite' }
+export interface BotJob { run: number; day: string; /** the Picks on the Packing List (default: this Pick) */ pl?: string[]; /** v235: as the mail chose */ kind?: 'normal' | 'offsite'; tally?: boolean; onDone: (r: { run: BotRun; pl: Awaited<ReturnType<DayPL['run']>>; error?: string }) => void }
 function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolean; toast: (m: string) => void; onChanged: () => void; plApi?: React.MutableRefObject<DayPL | null> }) {
   const [day, setDay0] = useState(histDay || today());
   const day0 = day;
@@ -1747,7 +1771,7 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
   const setAutoTally = (v: boolean) => { setAutoTally0(v); try { localStorage.setItem('pl_auto_tally', v ? '1' : '0'); } catch { /* */ } };
   const ptag = (pickId ? '_' + pickName(pickId).replace(/[^\w]+/g, '_') : '') + (runSel ? '_' + runLabel(runSel).replace(/[^\w]+/g, '_') : '');
   const [plBusy, setPlBusy] = useState(false);
-  const downloadPL = async (opts?: { hist: PickHistory; day: string; capture: (x: { wb: ReturnType<typeof packingListWorkbook>; file: string; issues: number; picks: number; tallied: number }) => void }) => {
+  const downloadPL = async (opts?: { hist: PickHistory; day: string; tally?: boolean; capture: (x: { wb: ReturnType<typeof packingListWorkbook>; file: string; issues: number; picks: number; tallied: number }) => void }) => {
     const day = opts?.day ?? day0;
     setPlBusy(true);
     // v126: the progress bar at the top (steps and lines checked)
@@ -1759,7 +1783,7 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
       const tallyFail: string[] = [], untallied: string[] = [];
       // an Offsite pick is cut to the exact QTY: its cut roll's balance is not tallied (it stays on the shelf)
       const tallyFrom = target.filter((r) => r.kind !== 'offsite');
-      if (canEdit && (autoTally || !!opts) && tallyFrom.length) {
+      if (canEdit && (autoTally || !!opts) && opts?.tally !== false && tallyFrom.length) {
         setPlProg('tallying cut rolls');
         task.step('tallying cut roll balances');
         try {
@@ -1883,11 +1907,16 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
   const dlRef = useRef(downloadPL); dlRef.current = downloadPL;
   useEffect(() => {
     if (!plApi) return;
-    plApi.current = { run: async (d: string) => {
-      const hist = await api<PickHistory>('/api/pick/history?day=' + d);
+    plApi.current = { run: async (d: string, rid?: string | string[], o?: { tally?: boolean }) => {
+      const all = await api<PickHistory>('/api/pick/history?day=' + d);
+      // v232: the Email auto page's Pick(s) only — their picks and rolls, the same as choosing that Pick on screen
+      const want = rid ? new Set(Array.isArray(rid) ? rid : [rid]) : null;
+      const reqs = want ? all.requests.filter((r) => want.has(r.week)) : all.requests;
+      const ids = new Set(reqs.map((r) => r.id));
+      const hist: PickHistory = want ? { ...all, requests: reqs, picks: all.picks.filter((p) => ids.has(p.req_id)) } : all;
       if (!hist.requests.some((r) => !r.cancelled_at)) return null;
       let out: Parameters<NonNullable<Parameters<typeof downloadPL>[0]>['capture']>[0] | null = null;
-      await dlRef.current({ hist, day: d, capture: (x) => { out = x; } });
+      await dlRef.current({ hist, day: d, tally: o?.tally, capture: (x) => { out = x; } });
       return out;
     } };
     return () => { if (plApi) plApi.current = null; };

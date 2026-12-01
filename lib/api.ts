@@ -3,9 +3,9 @@
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 
 /** The Worker version this website needs (see API_VERSION in worker/src/index.ts). */
-export const NEEDS_API = 149;
+export const NEEDS_API = 154;
 /** This website's release (shown in the header and footer; the Worker's API version is shown next to it). */
-export const APP_VERSION = 'v231';
+export const APP_VERSION = 'v236';
 
 export type Role = 'admin' | 'head' | 'editor' | 'viewer';
 /** How each role is called on screen (the "editor" role is a planner's user account). */
@@ -17,7 +17,10 @@ export interface User { username: string; role: Role; /** the systems the user c
 export type Div = 'active' | 'kreeda';
 export const DIV_NAME: Record<Div, string> = { active: 'MAS Active', kreeda: 'MAS Kreeda' };
 const DIV_KEY = 'mas-div';
-export function getDiv(): Div { try { return localStorage.getItem(DIV_KEY) === 'kreeda' ? 'kreeda' : 'active'; } catch { return 'active'; } }
+/** v235: this tab only, for a while (the Email auto page works a mail of the other system) — other tabs keep their system */
+let divOver: Div | null = null;
+export function setDivOverride(d: Div | null) { divOver = d; }
+export function getDiv(): Div { if (divOver) return divOver; try { return localStorage.getItem(DIV_KEY) === 'kreeda' ? 'kreeda' : 'active'; } catch { return 'active'; } }
 export function setDiv(d: Div) { try { localStorage.setItem(DIV_KEY, d); } catch { /* private mode */ } }
 /** the systems of the signed-in user (older sessions: MAS Active) */
 export const userDivs = (u?: User | null): Div[] => (u?.role === 'admin' || u?.role === 'head' ? ['active', 'kreeda'] : u?.divs?.length ? u.divs : ['active']);
