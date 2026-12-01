@@ -152,7 +152,7 @@ export default function DayPickBar({ day, setDay, rid, setRid, toast, refreshKey
       </div>
       {!rid ? <div className="notice warn" style={{ marginTop: 10 }}>Choose or create a Pick — the plan and the reports are uploaded to a Pick.</div> : (
         <div className="dpb-reports">
-          {(reports || []).map((r) => {
+          {(reports || []).filter((r) => r.src !== 'zcoment').map((r) => {
             const u = r.own ?? r.shared;
             const pickSrc = ['zinr', 'zcoment', 'korber', 'zroll', 'ztrr'].includes(r.src);
             return (

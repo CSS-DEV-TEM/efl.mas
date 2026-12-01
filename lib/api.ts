@@ -3,9 +3,9 @@
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 
 /** The Worker version this website needs (see API_VERSION in worker/src/index.ts). */
-export const NEEDS_API = 147;
+export const NEEDS_API = 149;
 /** This website's release (shown in the header and footer; the Worker's API version is shown next to it). */
-export const APP_VERSION = 'v229';
+export const APP_VERSION = 'v231';
 
 export type Role = 'admin' | 'head' | 'editor' | 'viewer';
 /** How each role is called on screen (the "editor" role is a planner's user account). */
@@ -77,28 +77,45 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   try { return await apiCall<T>(path, opts); } finally { if (!quiet) setInflight(-1); }
 }
 
-async function apiCall<T>(path: string, opts: { method?: string; body?: unknown }): Promise<T> {
+/**
+ * v230: the same read asked twice at the same time (two parts of one page) goes to the server once; each caller gets its own
+ * copy of the answer (parsed separately, so no caller can change another's data).
+ */
+const sameGet = new Map<string, Promise<{ status: number; text: string }>>();
+async function fetchRaw(path: string, opts: { method?: string; body?: unknown }): Promise<{ status: number; text: string }> {
   const s = getSession();
-  let res: Response;
-  // a read that fails on the network (a busy server, a dropped connection) is tried again twice
   const get = !opts.method || opts.method === 'GET';
-  for (let attempt = 0; ; attempt++) {
-    try {
-      res = await fetch(API_URL + path, {
-        method: opts.method || 'GET',
-        headers: { 'Content-Type': 'application/json', 'X-Div': getDiv(), ...(s ? { Authorization: 'Bearer ' + s.token } : {}) },
-        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-      });
-      // v177: the database busy for a moment ("D1 overloaded" → 503): wait a little longer each time and ask again
-      if (get && res.status === 503 && attempt < 4) { await new Promise((r) => setTimeout(r, 800 * 2 ** attempt + Math.random() * 400)); continue; }
-      break;
-    } catch {
-      if (get && attempt < 2) { await new Promise((r) => setTimeout(r, 700 * (attempt + 1))); continue; }
-      throw new ApiError(0, 'Cannot reach the server. Check your connection, or that NEXT_PUBLIC_API_URL points at the Worker.');
+  const key = get ? `${getDiv()}|${s?.token ?? ''}|${path}` : '';
+  if (key) { const p = sameGet.get(key); if (p) return p; }
+  const run = (async () => {
+    let res: Response;
+    // a read that fails on the network (a busy server, a dropped connection) is tried again twice
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetch(API_URL + path, {
+          method: opts.method || 'GET',
+          headers: { 'Content-Type': 'application/json', 'X-Div': getDiv(), ...(s ? { Authorization: 'Bearer ' + s.token } : {}) },
+          body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+        });
+        // v177: the database busy for a moment ("D1 overloaded" → 503): wait a little longer each time and ask again
+        if (get && res.status === 503 && attempt < 4) { await new Promise((r) => setTimeout(r, 800 * 2 ** attempt + Math.random() * 400)); continue; }
+        break;
+      } catch {
+        if (get && attempt < 2) { await new Promise((r) => setTimeout(r, 700 * (attempt + 1))); continue; }
+        throw new ApiError(0, 'Cannot reach the server. Check your connection, or that NEXT_PUBLIC_API_URL points at the Worker.');
+      }
     }
-  }
-  const text = await res.text().catch(() => '');
-  countMeter(res, text.length);
+    const text = await res.text().catch(() => '');
+    countMeter(res, text.length);
+    return { status: res.status, text };
+  })();
+  if (key) { sameGet.set(key, run); run.then(() => sameGet.delete(key), () => sameGet.delete(key)); }
+  return run;
+}
+
+async function apiCall<T>(path: string, opts: { method?: string; body?: unknown }): Promise<T> {
+  const { status, text } = await fetchRaw(path, opts);
+  const res = { status, ok: status >= 200 && status < 300 };
   let data: unknown = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
   if (res.status === 401 && path !== '/api/auth/login') {

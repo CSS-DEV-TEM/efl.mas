@@ -516,9 +516,10 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
       <section className="card" aria-labelledby="pd-title">
         <h2 id="pd-title">Pick data {rid ? <span className="pill accent" style={{ marginLeft: 6 }}>{label || rid}</span> : null}</h2>
         {!rid && isWk && <div className="notice warn" style={{ margin: '6px 0' }}>Week plan: choose the <b>Plant</b> at the top — each plant of a week has its own reports (ZMMBE, ZINSR, SHADE, ZROLLMGT, KORBER, ZMM_TRR). Every plant&apos;s lines are still picked from that plant&apos;s reports.</div>}
-        {!rid && !isWk && <div className="notice warn" style={{ margin: '6px 0' }}>Choose a Pick at the top: every Pick has its own ZINSR, ZCOMENT VIEW and Korber Inventory. (All picks of the day: the reports shown are the shared ones.)</div>}
+        {!rid && !isWk && <div className="notice warn" style={{ margin: '6px 0' }}>Choose a Pick at the top: every Pick has its own ZINSR and Korber Inventory. (All picks of the day: the reports shown are the shared ones.)</div>}
         <div className="pick-ups">
-          {PICK_SRCS.map((p) => {
+          {/* v230: the ZCOMENT VIEW (optional) card is not shown — not needed since v189; its data and rules stay as they were */}
+          {PICK_SRCS.filter((p) => p.src !== 'zcoment').map((p) => {
             const u = status?.uploads.find((x) => x.src === p.src);
             return (
               <div key={p.src} className="pick-up">

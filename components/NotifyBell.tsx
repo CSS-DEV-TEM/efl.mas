@@ -1,7 +1,7 @@
 'use client';
 /**
  * v226 (API 145): the bell in the top bar — notifications for this system, now: a plan uploaded from the MAS Plan Portal.
- * Live (the Worker sends type "notify"): a toast at once and the count on the bell; also read again every 90 s and when the
+ * Live (the Worker sends type "notify"): a toast at once and the count on the bell; also read again every 5 min and when the
  * tab comes back. Opening the list marks them read (for this user). Desktop alerts only when the user turns them on here.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -32,7 +32,7 @@ export default function NotifyBell({ subscribe, toast }: { subscribe: (fn: (m: L
   }, []);
   useEffect(() => {
     void load();
-    const t = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 90000);
+    const t = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 300000);
     const vis = () => { if (document.visibilityState === 'visible') void load(); };
     document.addEventListener('visibilitychange', vis);
     try { setDesk(typeof Notification === 'undefined' ? 'none' : Notification.permission); } catch { /* not in this browser */ }
