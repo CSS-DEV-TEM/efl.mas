@@ -24,7 +24,7 @@ function Inner() {
     <main className="page anim mg-page">
       <div className="page-head"><div>
         <h1>Email guide</h1>
-        <p className="muted" style={{ margin: 0 }}>Which mail to send for each Email auto task. Mails go to the planner&apos;s Gmail and need the Email auto label (a Gmail filter puts it on). Replies to an Email auto mail keep the label.</p>
+        <p className="muted" style={{ margin: 0 }}>Which mail to send for each Email auto task. Mails go to the planner&apos;s Gmail from the planner team&apos;s addresses (Settings → Email auto).</p>
       </div><Link className="btn" href="/auto/">Email auto ↗</Link></div>
 
       <div className="mg-grid">
@@ -44,8 +44,8 @@ function Inner() {
       </div>
 
       <section className="card">
-        <h2>The Gmail filter</h2>
-        <p className="small">Gmail → Settings → Filters → Create a filter → <b>Subject</b>: <code>PLAN OR REPORTS OR PK OR &quot;MANUAL PICK&quot; OR PL OR HELP OR STATUS OR DAY OR SO OR PLANTS</code> (or <b>From</b>: the planners) → <b>Apply the label</b> MAS-AUTO (the label in Settings → Email auto). <button className="btn sm" onClick={() => copy('PLAN OR REPORTS OR PK OR "MANUAL PICK" OR PL OR HELP OR STATUS OR DAY OR SO OR PLANTS')}>Copy</button></p>
+        <h2>Who can use it</h2>
+        <p className="small">Only mails from the <b>planner team&apos;s addresses</b> (Settings → Email auto) are worked and answered — no Gmail filter or label needed. A mail from anyone else is left alone.</p>
         <ul className="small">
           <li>Files: .xlsx, .xls, .xlsm, .csv — or a <b>.zip</b> of them (no password). At most 20 files in one mail.</li>
           <li>The Pick ID (PK-yymmdd-nnnn) is in every Email auto reply; put it in a subject to work on that Pick from a new mail.</li>

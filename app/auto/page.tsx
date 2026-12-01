@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Shell, { useShell } from '@/components/Shell';
 import PickWorkspace, { type BotJob, type BotRun, type DayPL } from '@/components/PickWorkspace';
 import { api, setDivOverride } from '@/lib/api';
+import { askConfirm } from '@/lib/ask';
 import { planReportBytes, type PlanReportRes } from '@/components/PlanReport';
 import type { Line } from '@/lib/calc';
 import { workbookBytes, PICK_SRCS } from '@/lib/pick';
@@ -264,8 +265,15 @@ function Inner() {
     busyRef.current = true;
     try { await work(x, all!); } finally { busyRef.current = false; }
   };
-  const pill = (s: string) => ({ new: 'accent', check: 'warn', upload: 'accent', waiting: 'warn', working: 'accent', confirm: 'warn', go: 'accent', delete: 'bad', deleted: 'bad', gone: '', done: 'ok', error: 'bad', skip: '', answer: 'ok' } as Record<string, string>)[s] ?? '';
-  const said = (s: string) => ({ check: 'waiting for system / plant', upload: 'confirmed — uploading', confirm: 'waiting for OK', go: 'confirmed', delete: 'to delete', deleted: 'Pick deleted', gone: 'Pick deleted', answer: 'data sent' } as Record<string, string>)[s] ?? s;
+  // v237: old mails (e.g. a new Gmail filter labelled them) — skipped, nothing uploaded or replied
+  const skipAll = async () => {
+    const n = (mails || []).filter((m) => ['new', 'check', 'waiting', 'loading'].includes(m.status)).length;
+    if (!(await askConfirm(`Skip all ${n} mail${n === 1 ? '' : 's'} not started (new / asked / waiting)? Nothing is uploaded or replied for them.`))) return;
+    try { const r = await api<{ skipped: number }>('/api/inbox/skip-all', { method: 'POST', body: {} }); toast(`${r.skipped} mail${r.skipped === 1 ? '' : 's'} skipped`); void load(); }
+    catch (e) { toast(e instanceof Error ? e.message : 'Could not skip.'); }
+  };
+  const pill = (s: string) => ({ new: 'accent', check: 'warn', upload: 'accent', waiting: 'warn', working: 'accent', confirm: 'warn', go: 'accent', delete: 'bad', deleted: 'bad', gone: '', done: 'ok', error: 'bad', skip: '', answer: 'ok', loading: 'accent' } as Record<string, string>)[s] ?? '';
+  const said = (s: string) => ({ check: 'waiting for system / plant', upload: 'confirmed — uploading', confirm: 'waiting for OK', go: 'confirmed', delete: 'to delete', deleted: 'Pick deleted', gone: 'Pick deleted', answer: 'data sent', loading: 'receiving files…' } as Record<string, string>)[s] ?? s;
 
   return (
     <main className="page anim ea-page">
@@ -288,7 +296,12 @@ function Inner() {
       )}
 
       <section className="card">
-        <div className="table-head"><h2>Mails</h2><button className="btn sm" onClick={() => void load()}>↻</button></div>
+        <div className="table-head"><h2>Mails</h2>
+          <span style={{ display: 'flex', gap: 8 }}>
+            {canRun && (mails || []).some((m) => ['new', 'check', 'waiting', 'loading'].includes(m.status)) && <button className="btn sm" onClick={() => void skipAll()} title="Old mails a new Gmail filter labelled: nothing is uploaded or replied for them">Skip all not started ({(mails || []).filter((m) => ['new', 'check', 'waiting', 'loading'].includes(m.status)).length})</button>}
+            <button className="btn sm" onClick={() => void load()}>↻</button>
+          </span>
+        </div>
         {!mails ? <p className="muted">Loading…</p> : !mails.length ? <p className="muted">No mail yet.</p> : (
           <div className="ea-list">{mails.map((m) => (
             <article key={m.id} className={`ea-mail s-${m.status}`}>

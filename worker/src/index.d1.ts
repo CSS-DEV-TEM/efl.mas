@@ -759,7 +759,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 154; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 156; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5113,6 +5113,13 @@ async function inboxKeyOk(env: Env, req: Request): Promise<void> {
   let h = ''; try { h = row ? (JSON.parse(row.v) as { hash: string }).hash : ''; } catch { h = ''; }
   if (!h || h !== (await sha256hex(k))) throw new HttpError(401, 'This Email auto key is not right (made again or removed in Settings → Email auto).');
 }
+/** v237: D1 busy for a moment (overloaded / queued) — wait a little and try the same statement again (at most 4 times) */
+async function d1Retry<T>(fn: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) { if (i >= 3 || !D1_BUSY.test(e instanceof Error ? e.message : String(e))) throw e; await new Promise((ok) => setTimeout(ok, 400 * 2 ** i + Math.random() * 300)); }
+  }
+}
 async function inboxPut(env: Env, mailId: number, f: { name?: unknown; mime?: unknown; b64?: unknown }, kind: string | null) {
   const b64 = String(f.b64 ?? '').replace(/\s+/g, '');
   if (!b64 || !/^[A-Za-z0-9+/=]+$/.test(b64)) throw new HttpError(400, 'A file is empty or not base64.');
@@ -5120,10 +5127,10 @@ async function inboxPut(env: Env, mailId: number, f: { name?: unknown; mime?: un
   const size = Math.floor(b64.length * 3 / 4);
   const r = await env.DB.prepare('INSERT INTO inbox_file (mail_id, name, mime, size, parts, kind) VALUES (?,?,?,?,?,?)').bind(mailId, String(f.name ?? 'file').slice(0, 200), String(f.mime ?? '').slice(0, 120), size, parts, kind).run();
   const fid = Number(r.meta.last_row_id);
-  for (let n = 0; n < parts; n += 4) {
-    const st = [] as D1PreparedStatement[];
-    for (let i = n; i < Math.min(parts, n + 4); i++) st.push(env.DB.prepare('INSERT INTO inbox_part (file_id, n, data) VALUES (?,?,?)').bind(fid, i, b64.slice(i * INBOX_PART, (i + 1) * INBOX_PART)));
-    await env.DB.batch(st);
+  // v237: one part at a time (a batch of four 700 kB rows made D1 "busy"), asked again when D1 is busy for a moment
+  for (let i = 0; i < parts; i++) {
+    const q = env.DB.prepare('INSERT OR REPLACE INTO inbox_part (file_id, n, data) VALUES (?,?,?)').bind(fid, i, b64.slice(i * INBOX_PART, (i + 1) * INBOX_PART));
+    await d1Retry(() => q.run());
   }
   return { id: fid, size, parts };
 }
@@ -5141,6 +5148,13 @@ async function siteOf(env: Env, req: Request): Promise<string> {
   return siteSeen;
 }
 const plLink = (site: string, t: string) => `${site}/pl/?t=${t}`;
+/** v238: the planner team's mail addresses (Settings → Email auto) — only their mails are worked; "@efl.global" = a whole domain */
+const emailOf = (v: unknown) => (/<([^>]+)>/.exec(String(v ?? ''))?.[1] ?? String(v ?? '')).trim().toLowerCase();
+const cleanFrom = (v: unknown) => Array.from(new Set(String(Array.isArray(v) ? v.join('\n') : v ?? '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase().replace(/^\*@/, '@')).filter((x) => /^[^@\s]*@[a-z0-9.-]+\.[a-z]{2,}$/.test(x)))).slice(0, 200);
+async function inboxFrom(env: Env): Promise<string[]> {
+  try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_from'").first<{ v: string }>(); return r ? cleanFrom(JSON.parse(r.v)) : []; } catch { return []; }
+}
+const fromOk = (list: string[], from: unknown) => { const e = emailOf(from); return !!e && list.some((x) => (x.startsWith('@') ? e.endsWith(x) : e === x)); };
 /** v235: Email auto keeps its mails in MAS Active's database (one Gmail script for both systems); a mail's Pick is in the
  *  system the mail chose (opts.div) */
 type InboxDiv = 'active' | 'kreeda';
@@ -5210,7 +5224,7 @@ const INBOX_GUIDE = [
   '7. PACKING LIST made outside — attach it to any mail: its pallets are saved as picked (never twice).',
   '8. ASK FOR DATA — STATUS, PLAN, REPORT, PICKS, PL (of the thread\'s Pick or a PK-… ID), DAY <date>, SO <so> LI <li>, PLANTS, HELP.',
   '',
-  'Gmail filter: subject PLAN OR REPORTS OR PK OR "MANUAL PICK" OR PL OR HELP OR STATUS OR DAY OR SO → label MAS-AUTO.',
+  'Only mails from the planner team (Settings → Email auto) are worked — no Gmail filter or label needed.',
   'Every reply goes to everyone on the mail. The Email auto page must be open on the office PC. The script runs every 5 minutes.',
   'Real SO / stock data: internal use only.',
 ].join('\n');
@@ -5365,21 +5379,35 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/mail' && req.method === 'POST') {
     await inboxKeyOk(env, req);
     const b = (await req.json().catch(() => ({}))) as { msgId?: string; threadId?: string; from?: string; subject?: string; files?: { name: string; mime: string; b64: string }[] };
+    // v238: only the planner team (Settings → Email auto)
+    if (!fromOk(await inboxFrom(env), b.from)) return json({ ok: false, ignored: true, why: `${emailOf(b.from)} is not in the planner team's addresses (Settings → Email auto).` });
     const msgId = String(b.msgId ?? '').slice(0, 200);
     if (!msgId) throw new HttpError(400, 'msgId needed.');
     const files = (b.files || []).filter((f) => /\.(xlsx|xls|xlsm|csv)$/i.test(String(f.name ?? '')));
     if (!files.length) throw new HttpError(400, 'No Excel / CSV file in this mail.');
     if (files.length > 20) throw new HttpError(400, 'At most 20 files in one mail.');
-    const have = await env.DB.prepare('SELECT id FROM inbox_mail WHERE msg_id = ?').bind(msgId).first<{ id: number }>();
-    if (have) return json({ ok: true, id: have.id, dup: true });
+    const have = await env.DB.prepare('SELECT id, status FROM inbox_mail WHERE msg_id = ?').bind(msgId).first<{ id: number; status: string }>();
+    if (have && have.status !== 'loading') return json({ ok: true, id: have.id, dup: true });
+    // v237: its files did not all arrive last time (D1 busy) — the mail is taken again in full
+    if (have) {
+      await env.DB.prepare('DELETE FROM inbox_part WHERE file_id IN (SELECT id FROM inbox_file WHERE mail_id = ?)').bind(have.id).run();
+      await env.DB.batch([env.DB.prepare('DELETE FROM inbox_file WHERE mail_id = ?').bind(have.id), env.DB.prepare('DELETE FROM inbox_mail WHERE id = ?').bind(have.id)]);
+    }
     // v234: a Pick ID in the subject (PK-yymmdd-nnnn) — the files go to that Pick
     const hit = await inboxRidOf(env0, String(b.subject ?? ''));
     const r = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, rid, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?)')
-      .bind(now(), msgId, String(b.threadId ?? '').slice(0, 200) || null, String(b.from ?? '').slice(0, 200), String(b.subject ?? '').slice(0, 300), 'new', hit?.rid ?? null, hit ? JSON.stringify({ div: hit.div }) : null, now()).run();
+      .bind(now(), msgId, String(b.threadId ?? '').slice(0, 200) || null, String(b.from ?? '').slice(0, 200), String(b.subject ?? '').slice(0, 300), 'loading', hit?.rid ?? null, hit ? JSON.stringify({ div: hit.div }) : null, now()).run();
     const id = Number(r.meta.last_row_id);
     for (const f of files) await inboxPut(env, id, f, null);
+    // every file is here: the Email auto page may take it
+    await d1Retry(() => env.DB.prepare("UPDATE inbox_mail SET status = 'new' WHERE id = ?").bind(id).run());
     if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id }) }); } catch { /* the page reads again */ } }
     return json({ ok: true, id, files: files.length });
+  }
+  // v238: the planner team's addresses, for the Gmail script (it reads the inbox — no Gmail label / filter needed)
+  if (p === '/api/inbox/senders' && req.method === 'GET') {
+    await inboxKeyOk(env, req);
+    return json({ list: await inboxFrom(env) });
   }
   if (p === '/api/inbox/outbox' && req.method === 'GET') {
     await inboxKeyOk(env, req);
@@ -5406,7 +5434,16 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/command' && req.method === 'POST') {
     await inboxKeyOk(env, req);
     const b = (await req.json().catch(() => ({}))) as { cmd?: string; threadId?: string; msgId?: string; from?: string; subject?: string };
+    if (!fromOk(await inboxFrom(env), b.from)) return json({ ok: false, ignored: true, why: `${emailOf(b.from)} is not in the planner team's addresses (Settings → Email auto).` });
     const th = String(b.threadId ?? ''), from = String(b.from ?? 'mail').slice(0, 150), msgId = String(b.msgId ?? '').slice(0, 200);
+    // v238: a reply is read once — the same message sent in again (the script lost its list) does nothing
+    if (msgId) {
+      const row = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_cmd_seen'").first<{ v: string }>();
+      let seenIds: string[] = []; try { seenIds = row ? JSON.parse(row.v) as string[] : []; } catch { seenIds = []; }
+      if (seenIds.includes(msgId)) return json({ ok: true, dup: true });
+      seenIds.push(msgId);
+      await env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_cmd_seen', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify(seenIds.slice(-1500))).run();
+    }
     // v235: a reply to a question — "check" (system / plant before the upload) or "confirm" (Normal / Offsite, tally before the Pick)
     if (b.cmd === 'ok' || b.cmd === 'reply') {
       const text = b.cmd === 'ok' ? 'OK' : String((b as { text?: string }).text ?? '').slice(0, 300);
@@ -5488,16 +5525,31 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ? WHERE id = ?').bind(now(), now(), Number(b.id)).run();
     return json({ ok: true });
   }
+  // v238: the planner team's addresses (Admin) — GET / POST {list}
+  if (p === '/api/inbox/from') {
+    const s = await requireUser(env, req, req.method === 'GET' ? 'viewer' : 'admin');
+    if (req.method === 'POST') {
+      const b = (await req.json().catch(() => ({}))) as { list?: unknown };
+      const list = cleanFrom(b.list);
+      await d1Retry(() => env.DB.batch([
+        env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_from', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify(list)),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `Planner team addresses: ${list.length}`),
+      ]));
+      return json({ ok: true, list });
+    }
+    return json({ list: await inboxFrom(env) });
+  }
   // ---- the key (Admin, main system)
   if (p === '/api/inbox/key') {
     const s = await requireUser(env, req, 'admin');
     if (s.app === 'portal') throw new HttpError(403, 'Set in the main system only.');
     if (req.method === 'POST') {
       const key = 'mib_' + b64url(crypto.getRandomValues(new Uint8Array(24)).buffer as ArrayBuffer).replace(/[^A-Za-z0-9]/g, '');
-      await env.DB.batch([
-        env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_key', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify({ hash: await sha256hex(key), by: s.u, at: now(), site: req.headers.get('Origin') || '' })),
+      const hash = await sha256hex(key);
+      await d1Retry(() => env.DB.batch([
+        env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_key', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify({ hash, by: s.u, at: now(), site: req.headers.get('Origin') || '' })),
         env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', 'Made the Email auto key (the old one stops working)'),
-      ]);
+      ]));
       siteSeen = '';
       return json({ ok: true, key });
     }
@@ -5539,6 +5591,13 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     const f = await env.DB.prepare('SELECT id, name, mime FROM inbox_file WHERE id = ?').bind(id).first<{ id: number; name: string; mime: string }>();
     if (!f) throw new HttpError(404, 'No such file.');
     return json({ name: f.name, mime: f.mime, b64: await inboxB64(env, f.id) });
+  }
+  // v237: skip every mail not started yet (e.g. old mails a new Gmail filter labelled) — nothing is uploaded or replied for them
+  if (p === '/api/inbox/skip-all' && req.method === 'POST') {
+    const b = (await req.json().catch(() => ({}))) as { before?: string };
+    const before = /^\d{4}-\d{2}-\d{2}/.test(String(b.before ?? '')) ? String(b.before) : '9999';
+    const r = await env.DB.prepare("UPDATE inbox_mail SET status = 'skip', note = ?, by_user = ?, upd_at = ?, reply_at = COALESCE(reply_at, ?) WHERE status IN ('new', 'check', 'waiting', 'loading') AND at < ?").bind(`Skipped by ${s.u} (not worked)`, s.u, now(), now(), before).run();
+    return json({ ok: true, skipped: Number(r.meta.changes) });
   }
   if (p === '/api/inbox/state' && req.method === 'POST') {
     const b = (await req.json().catch(() => ({}))) as { id?: number; status?: string; rid?: string | null; note?: string; take?: boolean; opts?: InboxOpts };
