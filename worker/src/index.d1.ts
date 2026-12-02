@@ -759,7 +759,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 157; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 158; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5244,7 +5244,7 @@ const dateIn = (t: string): string | null => {
 type InboxAnswer = { title: string; text: string; files: { name: string; mime: string; b64: string }[]; html?: string };
 /** v239: ready mails — each with its subject and first line; "✉ New mail" opens it addressed to the Email auto mailbox */
 const INBOX_TEMPLATES_RE = /^\s*(e-?mails?|templates?|mail\s*templates?|email\s*templates?|formats?)\s*[.!]?\s*$/i;
-function inboxTemplates(bot: string, pick: string | null): { text: string; html: string } {
+function inboxTemplates(bot: string, pick: string | null): { text: string; html: string; eml: { name: string; mime: string; b64: string }[] } {
   const c = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
   const today = `${c.slice(8, 10)}.${c.slice(5, 7)}.${c.slice(0, 4)}`;
   const pk = pick || 'PK-yymmdd-nnnn';
@@ -5287,10 +5287,22 @@ function inboxTemplates(bot: string, pick: string | null): { text: string; html:
     + `<td style="padding:6px 10px;border-top:1px solid #e3e3e3;white-space:nowrap">${x.reply ? '<span style="color:#666">reply all</span>' : `<a href="${esc(mailto(x))}" style="background:#1a73e8;color:#fff;text-decoration:none;padding:4px 10px;border-radius:12px;font-size:12px">✉ New mail</a>`}</td></tr>`;
   const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222">`
     + `<p style="margin:0 0 4px">[MAS Email auto]</p><h2 style="margin:0 0 4px;font-size:18px">Email templates</h2>`
-    + `<p style="margin:0 0 10px;color:#444">${pick ? `Filled in for <b>${esc(pick)}</b>. ` : 'Put the Pick ID in place of <b>PK-yymmdd-nnnn</b>. '}Press <b>✉ New mail</b> (it opens a mail to ${esc(bot || 'this mailbox')} with the subject filled in), change the &lt;…&gt; parts, attach files where it says, and send.</p>`
+    + `<p style="margin:0 0 10px;color:#444">${pick ? `Filled in for <b>${esc(pick)}</b>. ` : 'Put the Pick ID in place of <b>PK-yymmdd-nnnn</b>. '}Press <b>✉ New mail</b> (it opens a mail to ${esc(bot || 'this mailbox')} with the subject filled in) — or open the attached <b>.eml</b> file of the task (Outlook opens it as a new mail) — change the &lt;…&gt; parts, attach files where it says, and send.</p>`
     + groups.map((g) => `<h3 style="margin:14px 0 4px;font-size:15px">${esc(g)}</h3><table style="border-collapse:collapse;width:100%;max-width:820px">${T.filter((x) => x.g === g).map(row).join('')}</table>`).join('')
     + `<p style="color:#666;font-size:12px;margin-top:14px">Only the planner team's addresses can use these. Real SO / stock data: internal use only.</p></div>`;
-  return { text, html };
+  // v240: each ready mail as an .eml file too — Outlook opens it as a new mail (X-Unsent), To and Subject filled in
+  const enc8 = new TextEncoder();
+  const hdr = (v: string) => (/^[\x20-\x7e]*$/.test(v) ? v : `=?UTF-8?B?${b64Bytes(enc8.encode(v))}?=`);
+  const eml = T.filter((x) => !x.reply).map((x, i) => {
+    const body = [x.body, '', ...(x.note ? [`(${x.note})`, ''] : []), '— MAS Email auto template'].join('\r\n');
+    const raw = [
+      ...(bot ? [`To: ${bot}`] : []), `Subject: ${hdr(x.subject)}`, 'X-Unsent: 1', 'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: 8bit', '', body, '',
+    ].join('\r\n');
+    const name = `${String(i + 1).padStart(2, '0')} ${x.name.replace(/[—–]/g, '-').replace(/[^A-Za-z0-9 ()+.,-]+/g, '').replace(/\s+/g, ' ').trim()}.eml`;
+    return { name, mime: 'application/octet-stream', b64: b64Bytes(enc8.encode(raw)) };
+  });
+  return { text, html, eml };
 }
 /** v236: a data question by mail → the answer (null: not a question) */
 async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div: InboxDiv; bot?: string }): Promise<InboxAnswer | null> {
@@ -5301,7 +5313,7 @@ async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div
     const rid = hit?.rid ?? th.rid?.split(',')[0] ?? null; const d = hit?.div ?? th.div;
     const uid = rid ? (await ensureUids(inboxEnv(env0, d), [rid])).get(rid) ?? null : null;
     const tp = inboxTemplates(String(th.bot ?? ''), uid);
-    return { title: 'Email templates', text: tp.text, html: tp.html, files: [] };
+    return { title: 'Email templates', text: tp.text + '\n\nEach ready mail is attached as an .eml file too (Outlook opens it as a new mail).', html: tp.html, files: tp.eml };
   }
   const w = (/^[A-Za-z?]+/.exec(t)?.[0] ?? '').toUpperCase();
   const cmd = ({ HELP: 'HELP', GUIDE: 'HELP', MENU: 'HELP', '?': 'HELP', STATUS: 'STATUS', PLAN: 'PLAN', REPORT: 'REPORT', PICKS: 'PICKS', PL: 'PL', DAY: 'DAY', SO: 'SO', PLANTS: 'PLANTS' } as Record<string, string>)[w];
