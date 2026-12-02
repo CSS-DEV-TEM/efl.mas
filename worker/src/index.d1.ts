@@ -759,7 +759,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 158; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 159; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5241,6 +5241,55 @@ const dateIn = (t: string): string | null => {
   const d = `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   return Number.isNaN(Date.parse(d)) ? null : d;
 };
+/** v241: every reply as a card that is easy to tell apart — a coloured band (what it is / what to do), the Pick ID, and the
+ *  reply options as pills (the plain text goes too) */
+function inboxCard(o: { status: string; title?: string | null; div?: string | null; picks: { rid: string; pick_id: string | null }[]; text: string; err?: string | null; link?: string | null; plName?: string | null; files?: string[] }): string {
+  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const K: Record<string, [string, string, string, string]> = {
+    check: ['⚠️', 'ACTION NEEDED — which system and plant?', '#b45309', '#fff7e6'],
+    confirm: ['⚠️', 'ACTION NEEDED — run the Pick?', '#b45309', '#fff7e6'],
+    done: ['✅', o.plName ? 'PACKING LIST READY' : 'DONE', '#0e7c3a', '#ecfbf1'],
+    error: ['⛔', 'COULD NOT FINISH — please check', '#b42318', '#fdecea'],
+    deleted: ['🗑️', 'PICK DELETED', '#374151', '#f3f4f6'],
+    answer: ['📊', `DATA — ${o.title ?? 'answer'}`, '#6b21a8', '#f6efff'],
+  };
+  const [icon, label, col, bg] = K[o.status] ?? ['ℹ️', o.status.toUpperCase(), '#1a56db', '#eef4ff'];
+  const chip = (t: string, c = '#374151') => `<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 10px;border-radius:999px;border:1px solid ${c}55;color:${c};font-size:12px;font-weight:600;background:#fff">${t}</span>`;
+  const chips = [
+    o.div ? chip(o.div === 'kreeda' ? 'MAS Kreeda' : 'MAS Active') : '',
+    ...o.picks.map((x) => chip(`Pick ID <b style="font-family:Consolas,monospace">${esc(x.pick_id ?? '—')}</b> · ${esc(x.rid.split('~').slice(0, 3).join(' · '))}`, col)),
+  ].join('');
+  const opt = /^\s{2,}(\S.*?)\s{2,}→\s+(.*)$/;
+  const lines = o.text.split('\n');
+  let body = ''; let optBox: string[] = [];
+  const flush = () => { if (optBox.length) { body += `<table style="border-collapse:collapse;margin:6px 0 10px">${optBox.join('')}</table>`; optBox = []; } };
+  for (const ln of lines) {
+    const m = opt.exec(ln);
+    if (m) {
+      const cmd = m[1].trim();
+      const c2 = /^DELETE/i.test(cmd) ? '#b42318' : col;
+      optBox.push(`<tr><td style="padding:3px 10px 3px 0;vertical-align:top"><span style="display:inline-block;font-family:Consolas,monospace;font-weight:700;font-size:13px;color:${c2};border:1.5px solid ${c2};border-radius:8px;padding:2px 8px;background:#fff">${esc(cmd)}</span></td><td style="padding:5px 0;color:#333;font-size:13px">${esc(m[2])}</td></tr>`);
+      continue;
+    }
+    flush();
+    if (!ln.trim()) { body += '<div style="height:6px"></div>'; continue; }
+    if (/^\s{2,}/.test(ln)) body += `<div style="font-family:Consolas,monospace;font-size:12.5px;color:#333;white-space:pre-wrap">${esc(ln)}</div>`;
+    else if (/^(Reply|Before Pick all matched runs|Please confirm)/i.test(ln)) body += `<div style="font-weight:700;color:${col};margin-top:4px">${esc(ln)}</div>`;
+    else if (/^Plants in /.test(ln)) body += `<div style="font-size:12.5px;color:#444"><b>${esc(ln.split(':')[0])}:</b>${esc(ln.slice(ln.indexOf(':') + 1))}</div>`;
+    else if (/^[A-Za-z][A-Za-z ()]{1,28}: /.test(ln)) { const i = ln.indexOf(': '); body += `<div style="color:#222"><b>${esc(ln.slice(0, i))}:</b> ${esc(ln.slice(i + 2))}</div>`; }
+    else body += `<div style="color:#222">${esc(ln)}</div>`;
+  }
+  flush();
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222;max-width:820px">`
+    + `<p style="margin:0 0 6px;color:#999;font-size:11px">[MAS Email auto]</p>`
+    + `<div style="background:${bg};border:1px solid ${col}44;border-left:6px solid ${col};border-radius:12px;padding:10px 14px;margin-bottom:10px">`
+    + `<div style="font-size:17px;font-weight:800;color:${col}">${icon} ${esc(label)}</div>${chips ? `<div style="margin-top:6px">${chips}</div>` : ''}</div>`
+    + (o.err ? `<div style="background:#fdecea;border-radius:8px;padding:8px 12px;margin-bottom:8px;color:#b42318"><b>Your reply was not clear:</b> ${esc(o.err)}</div>` : '')
+    + (o.files?.length ? `<div style="font-size:12.5px;color:#444;margin-bottom:8px">📎 ${o.files.map(esc).join(' · ')}</div>` : '')
+    + `<div style="line-height:1.45">${body}</div>`
+    + (o.link ? `<p style="margin:12px 0"><a href="${esc(o.link)}" style="background:${col};color:#fff;text-decoration:none;padding:7px 14px;border-radius:16px;font-weight:600">📦 Open the Packing List in the system</a></p>` : '')
+    + `</div>`;
+}
 type InboxAnswer = { title: string; text: string; files: { name: string; mime: string; b64: string }[]; html?: string };
 /** v239: ready mails — each with its subject and first line; "✉ New mail" opens it addressed to the Email auto mailbox */
 const INBOX_TEMPLATES_RE = /^\s*(e-?mails?|templates?|mail\s*templates?|email\s*templates?|formats?)\s*[.!]?\s*$/i;
@@ -5282,25 +5331,52 @@ function inboxTemplates(bot: string, pick: string | null): { text: string; html:
     `Send a new mail to ${bot || 'this mailbox'} with the subject below (the first line can be the same), or reply all with it.`,
     ...groups.flatMap((g) => ['', `== ${g} ==`, ...T.filter((x) => x.g === g).map((x) => `  ${x.name}:  ${x.reply ? `reply  ${x.body}` : `subject  ${x.subject}`}${x.note ? `   (${x.note})` : ''}`)]),
   ].join('\n');
-  const row = (x: T) => `<tr><td style="padding:6px 10px;border-top:1px solid #e3e3e3"><b>${esc(x.name)}</b>${x.note ? `<br><span style="color:#666;font-size:12px">${esc(x.note)}</span>` : ''}</td>`
-    + `<td style="padding:6px 10px;border-top:1px solid #e3e3e3;font-family:Consolas,monospace">${esc(x.reply ? x.body : x.subject)}</td>`
-    + `<td style="padding:6px 10px;border-top:1px solid #e3e3e3;white-space:nowrap">${x.reply ? '<span style="color:#666">reply all</span>' : `<a href="${esc(mailto(x))}" style="background:#1a73e8;color:#fff;text-decoration:none;padding:4px 10px;border-radius:12px;font-size:12px">✉ New mail</a>`}</td></tr>`;
-  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222">`
-    + `<p style="margin:0 0 4px">[MAS Email auto]</p><h2 style="margin:0 0 4px;font-size:18px">Email templates</h2>`
-    + `<p style="margin:0 0 10px;color:#444">${pick ? `Filled in for <b>${esc(pick)}</b>. ` : 'Put the Pick ID in place of <b>PK-yymmdd-nnnn</b>. '}Press <b>✉ New mail</b> (it opens a mail to ${esc(bot || 'this mailbox')} with the subject filled in) — or open the attached <b>.eml</b> file of the task (Outlook opens it as a new mail) — change the &lt;…&gt; parts, attach files where it says, and send.</p>`
-    + groups.map((g) => `<h3 style="margin:14px 0 4px;font-size:15px">${esc(g)}</h3><table style="border-collapse:collapse;width:100%;max-width:820px">${T.filter((x) => x.g === g).map(row).join('')}</table>`).join('')
-    + `<p style="color:#666;font-size:12px;margin-top:14px">Only the planner team's addresses can use these. Real SO / stock data: internal use only.</p></div>`;
-  // v240: each ready mail as an .eml file too — Outlook opens it as a new mail (X-Unsent), To and Subject filled in
+  // v241: easier to tell apart — each group has its colour and icon, the command is a big pill, the .eml files are named by group
+  const G: Record<string, { icon: string; color: string; bg: string; tag: string }> = {
+    'New work': { icon: '📥', color: '#1a56db', bg: '#eef4ff', tag: 'NEW' },
+    'Run / delete a Pick': { icon: '▶️', color: '#0e7c3a', bg: '#ecfbf1', tag: 'RUN' },
+    'Ask for data': { icon: '📊', color: '#6b21a8', bg: '#f6efff', tag: 'DATA' },
+    'Replies to a question (reply all to that mail)': { icon: '↩️', color: '#555', bg: '#f4f4f4', tag: 'REPLY' },
+  };
+  const tagOf = (x: T) => (x.name.startsWith('Delete') ? 'DELETE' : G[x.g].tag);
+  const card = (x: T) => {
+    const g = G[x.g]; const del = x.name.startsWith('Delete');
+    const col = del ? '#b42318' : g.color;
+    const cmd = x.reply ? x.body : x.subject;
+    return `<tr><td style="padding:8px 10px;border-top:1px solid #e6e6e6;vertical-align:top;width:46%">`
+      + `<div style="font-weight:600;font-size:14px;color:#111">${esc(x.name)}</div>${x.note ? `<div style="color:#666;font-size:12px;margin-top:2px">${esc(x.note)}</div>` : ''}</td>`
+      + `<td style="padding:8px 10px;border-top:1px solid #e6e6e6;vertical-align:top"><span style="display:inline-block;font-family:Consolas,monospace;font-weight:700;font-size:13px;color:${col};background:#fff;border:1.5px solid ${col};border-radius:8px;padding:3px 8px">${esc(cmd)}</span></td>`
+      + `<td style="padding:8px 10px;border-top:1px solid #e6e6e6;vertical-align:top;white-space:nowrap;text-align:right">${x.reply ? '<span style="color:#777;font-size:12px">reply all to that mail</span>' : `<a href="${esc(mailto(x))}" style="background:${col};color:#fff;text-decoration:none;padding:5px 12px;border-radius:14px;font-size:12px;font-weight:600">✉ New mail</a>`}</td></tr>`;
+  };
+  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222;max-width:860px">`
+    + `<p style="margin:0 0 6px;color:#999;font-size:11px">[MAS Email auto]</p>`
+    + `<div style="background:#1f2937;color:#fff;border-radius:12px;padding:12px 16px;margin-bottom:12px"><div style="font-size:18px;font-weight:700">📝 Email templates</div>`
+    + `<div style="font-size:13px;opacity:.9;margin-top:4px">${pick ? `Filled in for <b>${esc(pick)}</b>.` : 'Put the Pick ID in place of <b>PK-yymmdd-nnnn</b>.'} Press <b>✉ New mail</b>, or open the attached <b>.eml</b> of the task (Outlook opens it as a new mail). Change the &lt;…&gt; parts, attach files where it says, send.</div></div>`
+    + `<p style="margin:0 0 10px;font-size:12px">${groups.map((g) => `<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 10px;border-radius:999px;background:${G[g].bg};color:${G[g].color};font-weight:600">${G[g].icon} ${G[g].tag} · ${esc(g.replace(/ \(.*\)$/, ''))}</span>`).join('')}<span style="display:inline-block;padding:2px 10px;border-radius:999px;background:#fdecea;color:#b42318;font-weight:600">🗑️ DELETE</span></p>`
+    + groups.map((g) => `<div style="border:1px solid ${G[g].color}33;border-left:5px solid ${G[g].color};border-radius:10px;background:${G[g].bg};margin:0 0 12px;overflow:hidden">`
+      + `<div style="padding:8px 12px;font-size:15px;font-weight:700;color:${G[g].color}">${G[g].icon} ${esc(g)}</div>`
+      + `<table style="border-collapse:collapse;width:100%;background:#fff">${T.filter((x) => x.g === g).map(card).join('')}</table></div>`).join('')
+    + `<p style="color:#777;font-size:12px;margin-top:6px">Only the planner team's addresses can use these. Real SO / stock data: internal use only.</p></div>`;
+  // v240: each ready mail as an .eml file too — Outlook opens it as a new mail (X-Unsent), To and Subject filled in.
+  // v241: named "NEW - …", "RUN - …", "DATA - …", "DELETE - …"; the mail shows what it does under the command line
   const enc8 = new TextEncoder();
   const hdr = (v: string) => (/^[\x20-\x7e]*$/.test(v) ? v : `=?UTF-8?B?${b64Bytes(enc8.encode(v))}?=`);
-  const eml = T.filter((x) => !x.reply).map((x, i) => {
-    const body = [x.body, '', ...(x.note ? [`(${x.note})`, ''] : []), '— MAS Email auto template'].join('\r\n');
+  const eml = T.filter((x) => !x.reply).map((x) => {
+    const tg = tagOf(x); const g = G[x.g]; const col = tg === 'DELETE' ? '#b42318' : g.color;
+    const hb = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px">${esc(x.body)}<br><br>`
+      + `<div style="border-left:4px solid ${col};background:${g.bg};padding:8px 12px;border-radius:6px;color:#333;font-size:12px">`
+      + `<b style="color:${col}">${g.icon} ${tg} · ${esc(x.name)}</b><br>The first line above is what the system reads — keep it.${x.note ? `<br>${esc(x.note)}` : ''}<br>MAS Email auto template</div></div>`;
+    const bd = `mas-${Math.random().toString(36).slice(2)}`;
     const raw = [
       ...(bot ? [`To: ${bot}`] : []), `Subject: ${hdr(x.subject)}`, 'X-Unsent: 1', 'MIME-Version: 1.0',
-      'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: 8bit', '', body, '',
+      `Content-Type: multipart/alternative; boundary="${bd}"`, '',
+      `--${bd}`, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: 8bit', '',
+      x.body, '', `(${tg} · ${x.name}${x.note ? ' — ' + x.note : ''})`, '',
+      `--${bd}`, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: 8bit', '',
+      hb, '', `--${bd}--`, '',
     ].join('\r\n');
-    const name = `${String(i + 1).padStart(2, '0')} ${x.name.replace(/[—–]/g, '-').replace(/[^A-Za-z0-9 ()+.,-]+/g, '').replace(/\s+/g, ' ').trim()}.eml`;
-    return { name, mime: 'application/octet-stream', b64: b64Bytes(enc8.encode(raw)) };
+    const nm = x.name.replace(/^Run the Pick — /, '').replace(/^Run — /, '').replace(/^Delete a Pick$/, 'Pick').replace(/[—–]/g, '-').replace(/[^A-Za-z0-9 ()+.,-]+/g, '').replace(/\s+/g, ' ').trim();
+    return { name: `${tg} - ${nm}${pick && /PK-/.test(x.subject) ? ` - ${pick}` : ''}.eml`, mime: 'application/octet-stream', b64: b64Bytes(enc8.encode(raw)) };
   });
   return { text, html, eml };
 }
@@ -5498,7 +5574,10 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       const { opts: _o, ...rest } = m; void _o;
       // v236: every reply ends with the replies the system understands
       const menu = INBOX_MENU({ pick: !!picks.length || (m.status === 'answer' && !!(o as { pickCtx?: boolean }).pickCtx) });
-      return { ...rest, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html: m.status === 'answer' ? (o as { html?: string }).html ?? null : null, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
+      const own = m.status === 'answer' ? (o as { html?: string }).html ?? null : null;
+      const txt = ['check', 'confirm', 'answer'].includes(String(m.status)) ? String(o.ask ?? '') : String(m.note ?? (m.status === 'deleted' ? 'The Pick was deleted.' : ''));
+      const html = own ?? inboxCard({ status: String(m.status), title: String(m.note ?? '').split(' — ')[0], div: o.div ?? null, picks, text: txt, err: o.err ?? null, link: m.pl_token && m.status === 'done' ? plLink(site, String(m.pl_token)) : null, plName: m.status === 'done' ? (pl[0]?.name as string | undefined) ?? null : null, files: (m.status === 'check' ? [] : pl).map((f) => String(f.name)) });
+      return { ...rest, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
     }) });
   }
   // v234: a reply with no file — "OK" (Pick all matched may run) or "DELETE" (the Pick of the thread, or of the Pick ID in the
