@@ -98,7 +98,7 @@ function sendNew_() {
         if (files.length) { call_('/api/inbox/mail', 'post', { msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), files: files }); sent++; Utilities.sleep(1500); }
         else {
           var c = cmdOf_(m);
-          if (c) call_('/api/inbox/command', 'post', { cmd: c, text: firstLine_(m).slice(0, 300), msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject() });
+          if (c) call_('/api/inbox/command', 'post', { cmd: c, text: firstLine_(m).slice(0, 300), msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), to: me });
         }
         th.addLabel(label);
       } catch (e) { Logger.log(e); return; }
@@ -125,6 +125,8 @@ function replyDone_() {
         ? head + (x.note || 'The Pick was deleted.')
         : head + (x.pl_name ? 'Packing List attached: ' + x.pl_name + '\\n' : '') + (x.note || '') + (x.link ? '\\n\\nOpen it in the system: ' + x.link : '');
       body = TAG_ + '\\n' + body + (x.menu ? '\\n' + x.menu : '');
+      // the templates come as a page with ✉ New mail buttons (the plain text is there too)
+      if (x.html) opts.htmlBody = x.html + '<pre style="font-family:Consolas,monospace;font-size:12px;color:#555">' + String(x.menu || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
       if (x.status === 'error') m.reply(body, opts); else m.replyAll(body, opts);
     }
     call_('/api/inbox/sent', 'post', { id: x.id });
