@@ -759,7 +759,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 156; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 157; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5208,6 +5208,7 @@ const INBOX_MENU = (o: { pick?: boolean; ask?: string | null } = {}) => [
   '  SO 2000368441 LI 10    one SO line: plan, picked, balance',
   '  PLANTS                 the plants of MAS Active and MAS Kreeda',
   '  HELP                   the Email guide (every task)',
+  '  EMAIL                  ready mail templates (✉ New mail buttons)',
 ].join('\n');
 const INBOX_GUIDE = [
   'MAS Email auto — Email guide (summary)',
@@ -5223,6 +5224,7 @@ const INBOX_GUIDE = [
   '6. MANUAL PICK — subject "MANUAL PICK …", attach the Korber file of only the pallets picked (Actual Qty = QTY taken).',
   '7. PACKING LIST made outside — attach it to any mail: its pallets are saved as picked (never twice).',
   '8. ASK FOR DATA — STATUS, PLAN, REPORT, PICKS, PL (of the thread\'s Pick or a PK-… ID), DAY <date>, SO <so> LI <li>, PLANTS, HELP.',
+  '9. TEMPLATES — send EMAIL (subject or first line): ready mails for every task, with ✉ New mail buttons.',
   '',
   'Only mails from the planner team (Settings → Email auto) are worked — no Gmail filter or label needed.',
   'Every reply goes to everyone on the mail. The Email auto page must be open on the office PC. The script runs every 5 minutes.',
@@ -5239,10 +5241,68 @@ const dateIn = (t: string): string | null => {
   const d = `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   return Number.isNaN(Date.parse(d)) ? null : d;
 };
-type InboxAnswer = { title: string; text: string; files: { name: string; mime: string; b64: string }[] };
+type InboxAnswer = { title: string; text: string; files: { name: string; mime: string; b64: string }[]; html?: string };
+/** v239: ready mails — each with its subject and first line; "✉ New mail" opens it addressed to the Email auto mailbox */
+const INBOX_TEMPLATES_RE = /^\s*(e-?mails?|templates?|mail\s*templates?|email\s*templates?|formats?)\s*[.!]?\s*$/i;
+function inboxTemplates(bot: string, pick: string | null): { text: string; html: string } {
+  const c = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const today = `${c.slice(8, 10)}.${c.slice(5, 7)}.${c.slice(0, 4)}`;
+  const pk = pick || 'PK-yymmdd-nnnn';
+  type T = { g: string; name: string; subject: string; body: string; note: string; reply?: boolean };
+  const T: T[] = [
+    { g: 'New work', name: 'New Pick (plan + reports)', subject: `PLAN <Plant> ${today}`, body: 'Plan and reports attached.', note: 'Attach the plan + ZMMBE + ZINSR + Korber Inventory + ZROLLMGT (or one .zip). The system asks the system and plant first.' },
+    { g: 'New work', name: 'Missing reports for a Pick', subject: `REPORTS ${pk}`, body: 'Reports attached.', note: 'Attach the missing reports.' },
+    { g: 'New work', name: 'Manual pick (picked outside the system)', subject: `MANUAL PICK ${today}`, body: 'Korber file of the pallets picked attached.', note: 'Attach the Korber Inventory file of only those pallets (Actual Qty = QTY taken).' },
+    { g: 'New work', name: 'Packing List made outside', subject: `PL ${today}`, body: 'Packing List attached.', note: 'Attach the Packing List Excel — its pallets are saved as picked.' },
+    { g: 'Run / delete a Pick', name: 'Run the Pick — the default', subject: `OK ${pk}`, body: `OK ${pk}`, note: 'Or reply OK to the plan report mail.' },
+    { g: 'Run / delete a Pick', name: 'Run — Normal, cut roll tally', subject: `OK NORMAL TALLY ${pk}`, body: `OK NORMAL TALLY ${pk}`, note: '' },
+    { g: 'Run / delete a Pick', name: 'Run — Normal, no tally', subject: `OK NORMAL NO TALLY ${pk}`, body: `OK NORMAL NO TALLY ${pk}`, note: '' },
+    { g: 'Run / delete a Pick', name: 'Run — Offsite', subject: `OK OFFSITE ${pk}`, body: `OK OFFSITE ${pk}`, note: 'If Offsite is on in Settings → Pick rules.' },
+    { g: 'Run / delete a Pick', name: 'Delete a Pick', subject: `DELETE ${pk}`, body: `DELETE ${pk}`, note: 'Cannot be undone. Only a Pick Email auto made.' },
+    { g: 'Ask for data', name: 'Pick status', subject: `STATUS ${pk}`, body: `STATUS ${pk}`, note: '' },
+    { g: 'Ask for data', name: 'Plan lines (CSV)', subject: `PLAN ${pk}`, body: `PLAN ${pk}`, note: '' },
+    { g: 'Ask for data', name: 'Plan report (CSV)', subject: `REPORT ${pk}`, body: `REPORT ${pk}`, note: '' },
+    { g: 'Ask for data', name: 'Picks (CSV)', subject: `PICKS ${pk}`, body: `PICKS ${pk}`, note: '' },
+    { g: 'Ask for data', name: 'Packing List', subject: `PL ${pk}`, body: `PL ${pk}`, note: '' },
+    { g: 'Ask for data', name: 'Picks of a day — MAS Active', subject: `DAY ${today}`, body: `DAY ${today}`, note: '' },
+    { g: 'Ask for data', name: 'Picks of a day — MAS Kreeda', subject: `DAY ${today} KREEDA`, body: `DAY ${today} KREEDA`, note: '' },
+    { g: 'Ask for data', name: 'One SO line', subject: 'SO <SO number> LI <LI>', body: 'SO <SO number> LI <LI>', note: '' },
+    { g: 'Ask for data', name: 'Plants', subject: 'PLANTS', body: 'PLANTS', note: '' },
+    { g: 'Ask for data', name: 'The Email guide', subject: 'HELP', body: 'HELP', note: '' },
+    { g: 'Ask for data', name: 'These templates again', subject: 'EMAIL', body: 'EMAIL', note: '' },
+    { g: 'Replies to a question (reply all to that mail)', name: 'System / plant as found', subject: '(reply)', body: 'OK', note: 'To the question before the upload.', reply: true },
+    { g: 'Replies to a question (reply all to that mail)', name: 'Another plant — MAS Active', subject: '(reply)', body: 'ACTIVE <plant>', note: '', reply: true },
+    { g: 'Replies to a question (reply all to that mail)', name: 'A plant of MAS Kreeda', subject: '(reply)', body: 'KREEDA <plant>', note: '', reply: true },
+  ];
+  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const mailto = (x: T) => `mailto:${encodeURIComponent(bot).replace(/%40/g, '@')}?subject=${encodeURIComponent(x.subject)}&body=${encodeURIComponent(x.body)}`;
+  const groups = Array.from(new Set(T.map((x) => x.g)));
+  const text = [
+    `Email templates${pick ? ` (filled in for ${pick})` : ' — put the Pick ID in place of PK-yymmdd-nnnn'}`,
+    `Send a new mail to ${bot || 'this mailbox'} with the subject below (the first line can be the same), or reply all with it.`,
+    ...groups.flatMap((g) => ['', `== ${g} ==`, ...T.filter((x) => x.g === g).map((x) => `  ${x.name}:  ${x.reply ? `reply  ${x.body}` : `subject  ${x.subject}`}${x.note ? `   (${x.note})` : ''}`)]),
+  ].join('\n');
+  const row = (x: T) => `<tr><td style="padding:6px 10px;border-top:1px solid #e3e3e3"><b>${esc(x.name)}</b>${x.note ? `<br><span style="color:#666;font-size:12px">${esc(x.note)}</span>` : ''}</td>`
+    + `<td style="padding:6px 10px;border-top:1px solid #e3e3e3;font-family:Consolas,monospace">${esc(x.reply ? x.body : x.subject)}</td>`
+    + `<td style="padding:6px 10px;border-top:1px solid #e3e3e3;white-space:nowrap">${x.reply ? '<span style="color:#666">reply all</span>' : `<a href="${esc(mailto(x))}" style="background:#1a73e8;color:#fff;text-decoration:none;padding:4px 10px;border-radius:12px;font-size:12px">✉ New mail</a>`}</td></tr>`;
+  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222">`
+    + `<p style="margin:0 0 4px">[MAS Email auto]</p><h2 style="margin:0 0 4px;font-size:18px">Email templates</h2>`
+    + `<p style="margin:0 0 10px;color:#444">${pick ? `Filled in for <b>${esc(pick)}</b>. ` : 'Put the Pick ID in place of <b>PK-yymmdd-nnnn</b>. '}Press <b>✉ New mail</b> (it opens a mail to ${esc(bot || 'this mailbox')} with the subject filled in), change the &lt;…&gt; parts, attach files where it says, and send.</p>`
+    + groups.map((g) => `<h3 style="margin:14px 0 4px;font-size:15px">${esc(g)}</h3><table style="border-collapse:collapse;width:100%;max-width:820px">${T.filter((x) => x.g === g).map(row).join('')}</table>`).join('')
+    + `<p style="color:#666;font-size:12px;margin-top:14px">Only the planner team's addresses can use these. Real SO / stock data: internal use only.</p></div>`;
+  return { text, html };
+}
 /** v236: a data question by mail → the answer (null: not a question) */
-async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div: InboxDiv }): Promise<InboxAnswer | null> {
+async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div: InboxDiv; bot?: string }): Promise<InboxAnswer | null> {
   const t = text.trim().replace(/^(re|fw|fwd)\s*:\s*/gi, '').trim();
+  // v239: EMAIL — the ready mail templates (filled in with the thread's Pick ID, or the one in the line)
+  if (INBOX_TEMPLATES_RE.test(t) || /^\s*(e-?mails?|templates?)\s+PK-\d{6}-\d{3,6}\s*$/i.test(t)) {
+    const hit = await inboxRidOf(env0, t);
+    const rid = hit?.rid ?? th.rid?.split(',')[0] ?? null; const d = hit?.div ?? th.div;
+    const uid = rid ? (await ensureUids(inboxEnv(env0, d), [rid])).get(rid) ?? null : null;
+    const tp = inboxTemplates(String(th.bot ?? ''), uid);
+    return { title: 'Email templates', text: tp.text, html: tp.html, files: [] };
+  }
   const w = (/^[A-Za-z?]+/.exec(t)?.[0] ?? '').toUpperCase();
   const cmd = ({ HELP: 'HELP', GUIDE: 'HELP', MENU: 'HELP', '?': 'HELP', STATUS: 'STATUS', PLAN: 'PLAN', REPORT: 'REPORT', PICKS: 'PICKS', PL: 'PL', DAY: 'DAY', SO: 'SO', PLANTS: 'PLANTS' } as Record<string, string>)[w];
   if (!cmd) return null;
@@ -5426,7 +5486,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       const { opts: _o, ...rest } = m; void _o;
       // v236: every reply ends with the replies the system understands
       const menu = INBOX_MENU({ pick: !!picks.length || (m.status === 'answer' && !!(o as { pickCtx?: boolean }).pickCtx) });
-      return { ...rest, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
+      return { ...rest, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html: m.status === 'answer' ? (o as { html?: string }).html ?? null : null, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
     }) });
   }
   // v234: a reply with no file — "OK" (Pick all matched may run) or "DELETE" (the Pick of the thread, or of the Pick ID in the
@@ -5448,7 +5508,12 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     if (b.cmd === 'ok' || b.cmd === 'reply') {
       const text = b.cmd === 'ok' ? 'OK' : String((b as { text?: string }).text ?? '').slice(0, 300);
       const subject = String(b.subject ?? '');
-      const m = th ? await env.DB.prepare("SELECT id, status, opts FROM inbox_mail WHERE thread_id = ? AND status IN ('check', 'confirm') ORDER BY id DESC LIMIT 1").bind(th).first<Row>() : null;
+      let m = th ? await env.DB.prepare("SELECT id, status, opts FROM inbox_mail WHERE thread_id = ? AND status IN ('check', 'confirm') ORDER BY id DESC LIMIT 1").bind(th).first<Row>() : null;
+      // v239: "OK … PK-…" in a new mail (a template) — the Pick waiting for its OK
+      if (!m && /\bPK-\d{6}-\d{3,6}\b/i.test(text)) {
+        const hit = await inboxRidOf(env0, text);
+        if (hit) m = await env.DB.prepare("SELECT id, status, opts FROM inbox_mail WHERE status = 'confirm' AND (',' || rid || ',') LIKE ? ORDER BY id DESC LIMIT 1").bind(`%,${hit.rid},%`).first<Row>();
+      }
       const o = optsOf(m?.opts);
       const r = m ? inboxParse(text, String(m.status), o) : null;
       if (!m || !r) {
@@ -5457,14 +5522,14 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
         const have = await env.DB.prepare('SELECT id FROM inbox_mail WHERE msg_id = ?').bind(msgId).first<{ id: number }>();
         if (have) return json({ ok: true, id: have.id, dup: true });
         const tm = th ? await env.DB.prepare("SELECT rid, opts FROM inbox_mail WHERE thread_id = ? AND rid IS NOT NULL AND status NOT IN ('deleted', 'gone', 'delete') ORDER BY id DESC LIMIT 1").bind(th).first<Row>() : null;
-        const ctx2 = { rid: tm ? String(tm.rid) : null, div: (optsOf(tm?.opts).div ?? 'active') as InboxDiv };
+        const ctx2 = { rid: tm ? String(tm.rid) : null, div: (optsOf(tm?.opts).div ?? 'active') as InboxDiv, bot: String((b as { to?: string }).to ?? '').slice(0, 200) };
         let a: InboxAnswer | null = null;
         // the subject only of a new mail (a reply's subject is the old mail's: "Re: PLAN …" is not a question)
         try { a = (await inboxQuery(env0, text, ctx2)) ?? (/^\s*(re|fw|fwd|aw|sv)\s*:/i.test(subject) ? null : await inboxQuery(env0, subject, ctx2)); }
         catch (e) { a = { title: 'Error', text: `Could not answer: ${e instanceof Error ? e.message : 'failed'}`, files: [] }; }
         if (!a) return json({ ok: false, why: m ? 'Not a reply to the question.' : 'Nothing waits for a reply in this thread, and it is not a data question.' });
         const ins = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, note, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?)')
-          .bind(now(), msgId, th || null, from, subject.slice(0, 300), 'answer', `${a.title} — asked by ${from}`, JSON.stringify({ div: ctx2.div, ask: a.text, pickCtx: !!ctx2.rid }), now()).run();
+          .bind(now(), msgId, th || null, from, subject.slice(0, 300), 'answer', `${a.title} — asked by ${from}`, JSON.stringify({ div: ctx2.div, ask: a.text, html: a.html ?? null, pickCtx: !!ctx2.rid }), now()).run();
         const id = Number(ins.meta.last_row_id);
         for (const f of a.files) await inboxPut(env, id, f, 'ans');
         return json({ ok: true, id, answer: a.title, files: a.files.length });
