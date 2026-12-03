@@ -272,8 +272,8 @@ function Inner() {
     try { const r = await api<{ skipped: number }>('/api/inbox/skip-all', { method: 'POST', body: {} }); toast(`${r.skipped} mail${r.skipped === 1 ? '' : 's'} skipped`); void load(); }
     catch (e) { toast(e instanceof Error ? e.message : 'Could not skip.'); }
   };
-  const pill = (s: string) => ({ new: 'accent', check: 'warn', upload: 'accent', waiting: 'warn', working: 'accent', confirm: 'warn', go: 'accent', delete: 'bad', deleted: 'bad', gone: '', done: 'ok', error: 'bad', skip: '', answer: 'ok', loading: 'accent' } as Record<string, string>)[s] ?? '';
-  const said = (s: string) => ({ check: 'waiting for system / plant', upload: 'confirmed — uploading', confirm: 'waiting for OK', go: 'confirmed', delete: 'to delete', deleted: 'Pick deleted', gone: 'Pick deleted', answer: 'data sent', loading: 'receiving files…' } as Record<string, string>)[s] ?? s;
+  const pill = (s: string) => ({ new: 'accent', check: 'warn', upload: 'accent', waiting: 'warn', working: 'accent', confirm: 'warn', go: 'accent', delete: 'bad', deleted: 'bad', gone: '', done: 'ok', error: 'bad', skip: '', answer: 'ok', loading: 'accent', mailpl: 'ok' } as Record<string, string>)[s] ?? '';
+  const said = (s: string) => ({ check: 'waiting for system / plant', upload: 'confirmed — uploading', confirm: 'waiting for OK', go: 'confirmed', delete: 'to delete', deleted: 'Pick deleted', gone: 'Pick deleted', answer: 'data sent', loading: 'receiving files…', mailpl: 'PL to mail' } as Record<string, string>)[s] ?? s;
 
   return (
     <main className="page anim ea-page">
@@ -306,7 +306,7 @@ function Inner() {
           <div className="ea-list">{mails.map((m) => (
             <article key={m.id} className={`ea-mail s-${m.status}`}>
               <header>
-                <span className={`pill ${pill(m.status)}`}>{busy === m.id ? 'working…' : said(m.status)}</span>
+                <span className={`pill ${pill(m.status)}`}>{busy === m.id ? 'working…' : m.status === 'mailpl' && m.reply_at ? 'PL mailed' : said(m.status)}</span>
                 <b>{m.subject || '(no subject)'}</b>
                 <small className="muted">{m.from_addr} · {new Date(m.at).toLocaleString()}</small>
                 {m.opts?.div && <span className={`pill ${m.opts.div === 'kreeda' ? 'warn' : ''}`}>{SYS(m.opts.div)}</span>}

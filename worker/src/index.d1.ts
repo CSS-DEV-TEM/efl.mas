@@ -759,7 +759,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 160; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 161; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5154,6 +5154,10 @@ const cleanFrom = (v: unknown) => Array.from(new Set(String(Array.isArray(v) ? v
 async function inboxFrom(env: Env): Promise<string[]> {
   try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_from'").first<{ v: string }>(); return r ? cleanFrom(JSON.parse(r.v)) : []; } catch { return []; }
 }
+/** v245: mail the Packing Lists made on Pick & Dispatch too (default on) */
+async function inboxPlManual(env: Env): Promise<boolean> {
+  try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_pl_manual'").first<{ v: string }>(); return r ? r.v !== '0' : true; } catch { return true; }
+}
 /** v242: where every Packing List made by Email auto is sent too (Settings → Email auto) — full addresses only */
 async function inboxPlTo(env: Env): Promise<string[]> {
   try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_pl_to'").first<{ v: string }>(); return r ? cleanFrom(JSON.parse(r.v)).filter((x) => !x.startsWith('@')) : []; } catch { return []; }
@@ -5564,7 +5568,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/outbox' && req.method === 'GET') {
     await inboxKeyOk(env, req);
     // v233: 'confirm' = the plan report goes to everyone on the mail (reply all) with the Pick ID; Pick all matched waits for an OK
-    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.from_addr, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer') ORDER BY m.id LIMIT 20").all<Row>()).results;
+    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.from_addr, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer', 'mailpl') ORDER BY m.id LIMIT 20").all<Row>()).results;
     const ids = rows.map((m) => Number(m.id));
     const files = ids.length ? (await env.DB.prepare("SELECT id, mail_id, name, kind FROM inbox_file WHERE kind IN ('pl', 'rep', 'ans') AND mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id").bind(JSON.stringify(ids)).all<Row>()).results : [];
     const picksOf = await inboxPicks(env0, rows);
@@ -5573,7 +5577,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     const plTo = await inboxPlTo(env);
     const sendOf = new Map<number, { to: string[]; subject: string; text: string; html: string }>();
     if (plTo.length) {
-      for (const m of rows.filter((x) => x.status === 'done' && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
+      for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
         const o = optsOf(m.opts); const d: InboxDiv = o.div ?? 'active'; const e = inboxEnv(env0, d);
         const rids = String(m.rid ?? '').split(',').filter(Boolean);
         const pk = picksOf(m);
@@ -5586,7 +5590,13 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
         const [day, plant] = [rids[0]?.slice(0, 10) ?? '', rids[0]?.split('~')[1] ?? ''];
         const dd = day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}` : '';
         const sys = d === 'kreeda' ? 'MAS Kreeda' : 'MAS Active';
-        const kind = o.kind === 'offsite' ? 'Offsite' : `Normal · ${o.tally === false ? 'no cut roll tally' : 'cut roll tally'}`;
+        // v245: a Packing List of Pick & Dispatch (manual) — the kinds its picks were made with
+        let kind = o.kind === 'offsite' ? 'Offsite' : `Normal · ${o.tally === false ? 'no cut roll tally' : 'cut roll tally'}`;
+        if (m.status === 'mailpl') {
+          const ks = new Set<string>();
+          for (const r of rids) for (const k of (await e.DB.prepare('SELECT DISTINCT kind FROM pick_req WHERE week = ? AND cancelled_at IS NULL').bind(r).all<Row>()).results) ks.add(String(k.kind ?? 'normal'));
+          kind = ks.size ? Array.from(ks).map((k) => (k === 'offsite' ? 'Offsite' : k.charAt(0).toUpperCase() + k.slice(1))).join(' + ') : '—';
+        }
         const plf = files.filter((f) => f.mail_id === m.id && f.kind === 'pl').slice(-1)[0];
         const link = m.pl_token ? plLink(site, String(m.pl_token)) : null;
         const r3x = (v: number) => Math.round(v * 1000) / 1000;
@@ -5600,8 +5610,8 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
           `Not picked: ${Math.max(0, tot.lines - tot.pLines)} lines · QTY ${r3x(Math.max(0, tot.qty - tot.pQty))}`,
           `Packing List: ${plf?.name ?? ''} (attached)`,
           ...(link ? [`Open it in the system (sign in): ${link}`] : []),
-          '', `Run: ${String(m.note ?? '')}`,
-          `Mail: “${String(m.subject ?? '')}” from ${String(m.from_addr ?? '')}`,
+          '', ...(m.status === 'mailpl' ? [] : [`Run: ${String(m.note ?? '')}`]),
+          m.status === 'mailpl' ? `Made on Pick & Dispatch by ${String(m.from_addr ?? '')}` : `Mail: “${String(m.subject ?? '')}” from ${String(m.from_addr ?? '')}`,
         ].join('\n');
         sendOf.set(Number(m.id), {
           to: plTo, subject: `Packing List · ${plant} · ${dd} · ${parts.map((x) => x.uid).join(', ')} (${sys})`, text,
@@ -5610,7 +5620,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       }
     }
     return json({ mails: rows.map((m) => {
-      const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' ? 'pl' : m.status === 'answer' ? 'ans' : '';
+      const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' || m.status === 'mailpl' ? 'pl' : m.status === 'answer' ? 'ans' : '';
       const att = files.filter((f) => f.mail_id === m.id && f.kind === kind).map((f) => ({ id: f.id, name: f.name }));
       const pl = m.status === 'done' ? att.slice(-1) : att;
       const picks = picksOf(m);
@@ -5730,15 +5740,37 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/plto') {
     const s = await requireUser(env, req, req.method === 'GET' ? 'viewer' : 'admin');
     if (req.method === 'POST') {
-      const b = (await req.json().catch(() => ({}))) as { list?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { list?: unknown; manual?: boolean };
       const list = cleanFrom(b.list).filter((x) => !x.startsWith('@')).slice(0, 50);
       await d1Retry(() => env.DB.batch([
         env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_pl_to', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify(list)),
+        env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_pl_manual', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(b.manual === false ? '0' : '1'),
         env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `Packing List mail to: ${list.length} address${list.length === 1 ? '' : 'es'}`),
       ]));
-      return json({ ok: true, list });
+      return json({ ok: true, list, manual: b.manual !== false });
     }
-    return json({ list: await inboxPlTo(env) });
+    return json({ list: await inboxPlTo(env), manual: await inboxPlManual(env) });
+  }
+  // v245: a Packing List downloaded on Pick & Dispatch (a manual Pick) → mailed to the same addresses, once per content
+  if (p === '/api/inbox/plmail' && req.method === 'POST') {
+    const s = await requireUser(env, req, 'editor');
+    const b = (await req.json().catch(() => ({}))) as { div?: string; rids?: string[]; name?: string; b64?: string; key?: string; force?: boolean };
+    const to = await inboxPlTo(env);
+    if (!to.length || (!b.force && !(await inboxPlManual(env)))) return json({ ok: true, off: true });
+    const rids = (b.rids ?? []).map(String).filter((r) => /^\d{4}-\d{2}-\d{2}~/.test(r)).slice(0, 20);
+    const key = String(b.key ?? '').slice(0, 200);
+    if (!rids.length || !b.b64 || !key) throw new HttpError(400, 'Packing List, Picks and key needed.');
+    if (!b.force) {
+      const had = await env.DB.prepare("SELECT id FROM inbox_mail WHERE status = 'mailpl' AND json_extract(opts, '$.key') = ? LIMIT 1").bind(key).first<{ id: number }>();
+      if (had) return json({ ok: true, dup: true, id: had.id, to: to.length });
+    }
+    const div: InboxDiv = b.div === 'kreeda' ? 'kreeda' : 'active';
+    const ins = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, rid, note, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(now(), `pl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, null, s.u, `Packing List · ${rids.join(', ')}`, 'loading', rids.join(','), `Packing List made on Pick & Dispatch by ${s.u}`, JSON.stringify({ div, key, manual: true }), now()).run();
+    const id = Number(ins.meta.last_row_id);
+    await inboxPut(env, id, { name: String(b.name ?? 'Packing_List.xlsx').slice(0, 150), mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b64: String(b.b64) }, 'pl');
+    await d1Retry(() => env.DB.prepare("UPDATE inbox_mail SET status = 'mailpl' WHERE id = ?").bind(id).run());
+    return json({ ok: true, id, to: to.length });
   }
   if (p === '/api/inbox/from') {
     const s = await requireUser(env, req, req.method === 'GET' ? 'viewer' : 'admin');

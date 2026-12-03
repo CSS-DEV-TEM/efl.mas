@@ -344,9 +344,9 @@ function Uploads() {
       </div>
 
       <div className="steps-guide simple-only" aria-label="How to upload">
-        <span className="sg"><i>1</i><span><b>Choose the day</b><small>Or “+ Create day” for a new one.</small></span></span>
-        <span className="sg"><i>2</i><span><b>Choose or create the Pick</b><small>Plant → “+ Create Pick”.</small></span></span>
-        <span className="sg"><i>3</i><span><b>Upload each report</b><small>Plan, ZMMBE, ZINSR, Korber, ZROLLMGT — the red “missing” cards.</small></span></span>
+        <span className={`sg ${day ? 'done' : 'now'}`}><i>{day ? '✓' : 1}</i><span><b>Choose the day</b><small>Or “+ Create day” for a new one.</small></span></span>
+        <span className={`sg ${rid ? 'done' : day ? 'now' : ''}`}><i>{rid ? '✓' : 2}</i><span><b>Choose or create the Pick</b><small>Plant → “+ Create Pick”.</small></span></span>
+        <span className={`sg ${rid ? 'now' : ''}`}><i>3</i><span><b>Upload each report</b><small>Drop the files (or a .zip) — the red “missing” cards show what is left.</small></span></span>
         <a className="sg" href="/dispatch/"><i>4</i><span><b>Go to Pick &amp; Dispatch</b><small>Then press Pick all matched.</small></span></a>
       </div>
       <DayPickBar day={day} setDay={setDay} rid={rid} setRid={setRid} toast={toast} refreshKey={barKey} onUploaded={() => { void loadStatus(); }} />

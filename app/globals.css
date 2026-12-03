@@ -2438,3 +2438,158 @@ html:not([data-ui="simple"]) .simple-only { display: none !important; }
 .coach-panel { left: auto !important; right: max(16px, env(safe-area-inset-right)); }
 .toasts { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 70px); }
 @media (max-width: 640px) { .steps-guide .sg { flex: 1 1 calc(50% - 8px); padding: 8px 10px; } .steps-guide .sg small { display: none; } }
+
+/* ===================================================================================================================
+ * v246: the new look (the design canvas "MAS Pick System UI") — warm off-white ground, white cards with a thin line,
+ * a white menu with a soft orange pill, solid orange main buttons, Montserrat headings. Only how things look changes.
+ * Season themes still win (their selectors are stronger); dark mode has its own set.
+ * =================================================================================================================== */
+:root {
+  --bg: #f3f1ec; --panel: #ffffff; --panel-2: #f6f5f0;
+  --ink: #1c1b16; --ink-2: #4f4d44; --ink-3: #6b685e;
+  --line: #e4e1d8; --line-strong: #d3cfc2;
+  --accent: #c2410c; --accent-ink: #ffffff; --accent-soft: #fff1e8;
+  --lime: #c2410c; --lime-2: #9a3412; --lime-ink: #ffffff;
+  --grad: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
+  --glass: #ffffff; --glass-2: #ffffff; --glass-line: #e4e1d8; --glass-edge: #e4e1d8; --glass-rim: #e4e1d8;
+  --neu: 0 1px 2px rgba(28, 27, 22, .05), 0 4px 14px -10px rgba(28, 27, 22, .18);
+  --neu-sm: 0 1px 2px rgba(28, 27, 22, .06);
+  --neu-in: inset 0 0 0 1px #e4e1d8;
+  --glass-shade: var(--neu); --shadow: var(--neu);
+  --app-bg: #f3f1ec; --side-bg: #ffffff;
+  --ok: #15803d; --ok-soft: #f0fdf4; --warn: #92400e; --warn-soft: #fffbeb; --bad: #b91c1c; --bad-soft: #fef2f2;
+  --r: 16px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161613; --panel: #211f1b; --panel-2: #2a2823;
+    --ink: #f2f0e9; --ink-2: #c4c0b4; --ink-3: #9a968a;
+    --line: rgba(255, 255, 255, .09); --line-strong: rgba(255, 255, 255, .17);
+    --accent: #fb923c; --accent-ink: #1c1b16; --accent-soft: rgba(251, 146, 60, .14);
+    --lime: #c2410c; --lime-2: #ea580c; --lime-ink: #ffffff;
+    --glass: #211f1b; --glass-2: #211f1b; --glass-line: rgba(255, 255, 255, .09); --glass-edge: rgba(255, 255, 255, .09); --glass-rim: rgba(255, 255, 255, .09);
+    --neu: 0 1px 2px rgba(0, 0, 0, .4); --neu-sm: 0 1px 2px rgba(0, 0, 0, .4); --neu-in: inset 0 0 0 1px rgba(255, 255, 255, .09);
+    --app-bg: #161613; --side-bg: #1c1a17;
+    --ok: #4ade80; --ok-soft: rgba(74, 222, 128, .12); --warn: #fbbf24; --warn-soft: rgba(251, 191, 36, .12); --bad: #f87171; --bad-soft: rgba(248, 113, 113, .12);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161613; --panel: #211f1b; --panel-2: #2a2823;
+  --ink: #f2f0e9; --ink-2: #c4c0b4; --ink-3: #9a968a;
+  --line: rgba(255, 255, 255, .09); --line-strong: rgba(255, 255, 255, .17);
+  --accent: #fb923c; --accent-ink: #1c1b16; --accent-soft: rgba(251, 146, 60, .14);
+  --lime: #c2410c; --lime-2: #ea580c; --lime-ink: #ffffff;
+  --glass: #211f1b; --glass-2: #211f1b; --glass-line: rgba(255, 255, 255, .09); --glass-edge: rgba(255, 255, 255, .09); --glass-rim: rgba(255, 255, 255, .09);
+  --neu: 0 1px 2px rgba(0, 0, 0, .4); --neu-sm: 0 1px 2px rgba(0, 0, 0, .4); --neu-in: inset 0 0 0 1px rgba(255, 255, 255, .09);
+  --app-bg: #161613; --side-bg: #1c1a17;
+  --ok: #4ade80; --ok-soft: rgba(74, 222, 128, .12); --warn: #fbbf24; --warn-soft: rgba(251, 191, 36, .12); --bad: #f87171; --bad-soft: rgba(248, 113, 113, .12);
+}
+body { background: var(--app-bg); color: var(--ink); font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; }
+
+/* the menu: a white panel, group labels, the open page on a soft orange pill */
+.side { --ink: #1c1b16; --ink-2: #4f4d44; --ink-3: #8a867a; --panel-2: #f6f5f0; --glass-line: #ece9e1; --accent: #c2410c; --accent-soft: #fff1e8;
+  background: var(--side-bg) !important; color: var(--ink); border: 1px solid #e4e1d8; border-radius: 20px; box-shadow: 0 1px 2px rgba(28, 27, 22, .05); }
+:root[data-theme="dark"] .side { --ink: #f2f0e9; --ink-2: #c4c0b4; --ink-3: #9a968a; --panel-2: #2a2823; --glass-line: rgba(255, 255, 255, .08); --accent: #fb923c; --accent-soft: rgba(251, 146, 60, .16); border-color: rgba(255, 255, 255, .09); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .side { --ink: #f2f0e9; --ink-2: #c4c0b4; --ink-3: #9a968a; --panel-2: #2a2823; --glass-line: rgba(255, 255, 255, .08); --accent: #fb923c; --accent-soft: rgba(251, 146, 60, .16); border-color: rgba(255, 255, 255, .09); } }
+.side-pill { background: var(--accent-soft); box-shadow: none; border-radius: 12px; }
+.side-nav a { border-radius: 12px; font-size: 14.5px; color: var(--ink-2); }
+.side-nav a.on { color: var(--accent); font-weight: 700; }
+.side-group { color: var(--ink-3); }
+
+/* the top bar: plain, on the ground */
+.bar { background: color-mix(in srgb, var(--bg) 88%, transparent) !important; border-bottom: 1px solid var(--line) !important; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: none !important; }
+
+/* headings */
+.page-head h1 { font-family: "Montserrat", var(--font-head); font-weight: 800; font-size: 28px; letter-spacing: -.01em; }
+.page h2, .card h2 { font-family: "Montserrat", var(--font-head); font-weight: 700; letter-spacing: -.005em; }
+
+/* cards and figures */
+.card, .kpi, .table-wrap, .ins-wrap { background: var(--panel); border: 1px solid var(--line) !important; box-shadow: var(--neu-sm) !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.card { border-radius: 18px; }
+.kpi { border-radius: 16px; padding: 14px 16px; }
+.kpi .v { font-family: "Montserrat", var(--font-head); font-weight: 800; letter-spacing: -.01em; }
+.kpi::before, .kpi::after, .card::before { display: none !important; }
+
+/* buttons: 40 px, rounded 12, the main one solid orange */
+.btn { min-height: 40px; border-radius: 12px !important; border: 1px solid var(--line-strong) !important; background: var(--panel) !important; color: var(--ink); box-shadow: none !important; font-weight: 600; padding: 6px 14px; }
+.btn:hover { border-color: var(--ink-3) !important; filter: none; transform: none; }
+.btn.sm { min-height: 32px; padding: 3px 10px; border-radius: 10px !important; }
+.btn.primary { background: var(--lime) !important; border-color: var(--lime) !important; color: #fff !important; text-shadow: none; }
+.btn.primary:hover { background: var(--lime-2) !important; border-color: var(--lime-2) !important; }
+.btn.primary::after { display: none; }
+.btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line-strong)) !important; }
+.btn:disabled { opacity: .55; }
+
+/* segmented switches: a soft tray, the chosen one raised */
+.seg { background: var(--panel-2) !important; border: 1px solid var(--line) !important; border-radius: 12px !important; padding: 3px; gap: 3px; box-shadow: none !important; }
+.seg button { border-radius: 9px !important; background: transparent !important; color: var(--ink-2); min-height: 32px; }
+.seg button.on, .seg button[aria-checked="true"] { background: var(--panel) !important; color: var(--ink) !important; font-weight: 700; box-shadow: 0 1px 2px rgba(28, 27, 22, .1) !important; }
+
+/* fields */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea {
+  border-radius: 10px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--ink); box-shadow: none; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select { min-height: 38px; padding-inline: 10px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--lime); }
+
+/* tables */
+table.tbl th, table.mini th { color: var(--ink-3); font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; font-weight: 600; background: var(--panel-2); }
+table.tbl td, table.mini td { border-color: var(--line); }
+
+/* pills / notices */
+.pill { border: 0; font-weight: 600; }
+.notice { border-radius: 12px; }
+
+/* the step guides of v243 as a tracker: done = green, now = orange ring */
+.steps-guide .sg { border-radius: 14px; background: var(--panel); box-shadow: var(--neu-sm); }
+.steps-guide .sg i { background: var(--panel-2); color: var(--ink-2); border: 1px solid var(--line-strong); }
+.steps-guide .sg.done i { background: var(--ok); color: #fff; border-color: var(--ok); }
+.steps-guide .sg.now { border: 2px solid var(--lime); padding: 9px 11px; }
+.steps-guide .sg.now i { background: var(--lime); color: #fff; border-color: var(--lime); }
+
+/* v246: Today — the next step and the day's Picks */
+.today { display: grid; gap: 14px; margin: 4px 0 16px; }
+.today-next { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; background: #1c1b16; color: #fff; border-radius: 18px; padding: 18px 22px; }
+:root[data-theme="dark"] .today-next { background: #2a2823; border: 1px solid rgba(255, 255, 255, .1); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .today-next { background: #2a2823; border: 1px solid rgba(255, 255, 255, .1); } }
+.today-next .tn-ico { width: 46px; height: 46px; border-radius: 14px; background: var(--lime); display: grid; place-items: center; flex: none; }
+.today-next.done .tn-ico { background: #15803d; }
+.today-next .tn-text { flex: 1 1 320px; display: grid; gap: 2px; min-width: 0; }
+.today-next small { font-size: 12px; font-weight: 700; letter-spacing: .06em; color: #d6d3c8; }
+.today-next b { font-family: "Montserrat", var(--font-head); font-size: 19px; font-weight: 700; line-height: 1.25; }
+.today-next span { font-size: 14px; color: #d6d3c8; }
+.today-next .tn-go { min-height: 46px; padding: 0 20px; border-radius: 12px; border: 0; background: #fff; color: #1c1b16; font-weight: 700; cursor: pointer; }
+.today-next .tn-go:hover { background: #fff1e8; }
+.today-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.tp-card { display: grid; gap: 6px; text-align: left; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 16px; cursor: pointer; box-shadow: var(--neu-sm); }
+.tp-card:hover { border-color: var(--ink-3); }
+.tp-card.s-ready { border: 2px solid var(--lime); padding: 15px; }
+.tp-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tp-id { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-state { flex: none; font-size: 11px; font-weight: 700; letter-spacing: .03em; border-radius: 999px; padding: 2px 9px; background: var(--panel-2); color: var(--ink-2); }
+.s-missing .tp-state { background: #fef3c7; color: #78350f; }
+.s-ready .tp-state { background: #ffedd5; color: #9a3412; }
+.s-picking .tp-state { background: #e0f2fe; color: #075985; }
+.s-done .tp-state { background: #dcfce7; color: #166534; }
+.tp-name { font-family: "Montserrat", var(--font-head); font-size: 17px; font-weight: 700; }
+.tp-sub { font-size: 13.5px; color: var(--ink-2); }
+.tp-bar { height: 6px; border-radius: 99px; background: var(--panel-2); overflow: hidden; }
+.tp-bar i { display: block; height: 100%; border-radius: 99px; background: #16a34a; }
+.tp-reps { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.tp-reps span { font-size: 11.5px; padding: 2px 8px; border-radius: 7px; }
+.tp-reps .ok { background: #dcfce7; color: #166534; }
+.tp-reps .no { background: #fee2e2; color: #991b1b; }
+
+/* v246: the phone tab bar (Today · Uploads · Pick) */
+.tabbar { display: none; }
+@media (max-width: 760px) {
+  .tabbar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: var(--panel); border-top: 1px solid var(--line); padding: 6px 8px max(10px, env(safe-area-inset-bottom)); }
+  .tabbar a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 48px; color: var(--ink-2); text-decoration: none; font-size: 12px; font-weight: 600; border-radius: 12px; }
+  .tabbar a.on { color: var(--accent); background: var(--accent-soft); }
+  .main { padding-bottom: 76px; }
+  .coach-orb { bottom: 84px !important; }
+  .toasts { bottom: 150px; }
+  .today-next { padding: 14px 16px; }
+  .today-next .tn-go { width: 100%; }
+}
+@media (max-width: 760px) { .bar .new-btn { display: none !important; } }
