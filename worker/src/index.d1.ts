@@ -193,6 +193,10 @@ const BASE_SCHEMA = [
   'CREATE TABLE IF NOT EXISTS inbox_mail (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, msg_id TEXT UNIQUE, thread_id TEXT, from_addr TEXT, subject TEXT, status TEXT NOT NULL DEFAULT \'new\', rid TEXT, note TEXT, pl_token TEXT, reply_at TEXT, by_user TEXT, upd_at TEXT, opts TEXT)',
   'CREATE TABLE IF NOT EXISTS inbox_file (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id INTEGER NOT NULL, name TEXT, mime TEXT, size INTEGER, parts INTEGER NOT NULL, kind TEXT)',
   'CREATE TABLE IF NOT EXISTS inbox_part (file_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file_id, n))',
+  'CREATE TABLE IF NOT EXISTS send_conf (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, plant TEXT NOT NULL, day TEXT NOT NULL, title TEXT, note TEXT)',
+  'CREATE TABLE IF NOT EXISTS send_file (id INTEGER PRIMARY KEY AUTOINCREMENT, conf_id INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT, size INTEGER, parts INTEGER NOT NULL DEFAULT 0)',
+  'CREATE TABLE IF NOT EXISTS send_part (file_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file_id, n))',
+  'CREATE INDEX IF NOT EXISTS idx_send_conf_day ON send_conf (day, plant)',
   // schema 46 (v226): notifications (a plan uploaded from the MAS Plan Portal) and how far each user has read
   'CREATE TABLE IF NOT EXISTS notify (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, rid TEXT)',
   'CREATE TABLE IF NOT EXISTS notify_read (username TEXT PRIMARY KEY, last_id INTEGER NOT NULL DEFAULT 0, at TEXT)',
@@ -288,7 +292,7 @@ const BASE_SCHEMA = [
 ];
 /** per system (each has its own database) */
 const schemaDone = new Set<string>();
-const SCHEMA_V = '48';
+const SCHEMA_V = '49';
 async function ensureSchema(env: Env) {
   const dk = env.DIV || 'active';
   if (schemaDone.has(dk) || !env.DB) return;
@@ -578,6 +582,8 @@ async function ensureSchema(env: Env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`),
   ]);
+  // schema 49 (v248): Sending Confirmation — the mail confirming what goes to a plant on a day, kept with its files
+  await env.DB.batch([env.DB.prepare('CREATE TABLE IF NOT EXISTS send_conf (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, plant TEXT NOT NULL, day TEXT NOT NULL, title TEXT, note TEXT)'), env.DB.prepare('CREATE TABLE IF NOT EXISTS send_file (id INTEGER PRIMARY KEY AUTOINCREMENT, conf_id INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT, size INTEGER, parts INTEGER NOT NULL DEFAULT 0)'), env.DB.prepare('CREATE TABLE IF NOT EXISTS send_part (file_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file_id, n))'), env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_send_conf_day ON send_conf (day, plant)')]);
   // schema 48 (v235): Email auto — the mail's choices (system, plant, day, Normal / Offsite, cut roll tally) and its questions
   try { await env.DB.prepare('ALTER TABLE inbox_mail ADD COLUMN opts TEXT').run(); } catch { /* already there */ }
   await env.DB.prepare("INSERT INTO config (k, v) VALUES ('schema_v', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(SCHEMA_V).run();
@@ -759,7 +765,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 161; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 162; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1402,7 +1408,7 @@ async function cached<T>(env: Env, k: string, make: () => Promise<T>): Promise<T
  * Never in a backup: the users and their passwords, the login key and the database link (config).
  */
 // the original Excel files are not in a backup (they are big; the reports' data is)
-const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part', 'inbox_mail', 'inbox_file', 'inbox_part']);
+const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part', 'inbox_mail', 'inbox_file', 'inbox_part', 'send_conf', 'send_file', 'send_part']);
 const CONFIG_SECRET = "k IN ('jwt_secret', 'database_url', 'schema_v', 'rev', 'unlock_pw', 'maint', 'maint_pw', 'inbox_key') OR k LIKE 'c\\_%' ESCAPE '\\'";
 async function backupTables(env: Env) {
   const t = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' ORDER BY name").all<{ name: string }>()).results;
@@ -5528,6 +5534,95 @@ function inboxParse(text: string, st: string, o: InboxOpts): { set: InboxOpts } 
   return null;
 }
 const inboxPing = async (env: Env, id: number) => { if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id }) }); } catch { /* the page reads again */ } } };
+
+/**
+ * v248: Sending Confirmation — the mail (.msg / .eml, with any other file) that confirms what goes to a plant on a day.
+ * The main system keeps it with its plant and day (POST); everyone signed in — the MAS Plan Portal too — lists and downloads
+ * it (GET); a new one is a notification (the bell) and a live "sending" message, so the portal shows it at once.
+ */
+const SEND_PART = 700000;
+async function handleSending(env: Env, req: Request, p: string) {
+  const url = new URL(req.url);
+  if (p === '/api/sending/file' && req.method === 'GET') {
+    await requireUser(env, req, 'viewer');
+    const f = await env.DB.prepare('SELECT id, name, mime FROM send_file WHERE id = ?').bind(Number(url.searchParams.get('id'))).first<{ id: number; name: string; mime: string }>();
+    if (!f) throw new HttpError(404, 'No such file.');
+    const rs = (await env.DB.prepare('SELECT data FROM send_part WHERE file_id = ? ORDER BY n').bind(f.id).all<{ data: string }>()).results;
+    return json({ name: f.name, mime: f.mime || 'application/octet-stream', b64: rs.map((r) => r.data).join('') });
+  }
+  if (p !== '/api/sending') throw new HttpError(404, 'Not found.');
+  if (req.method === 'GET') {
+    await requireUser(env, req, 'viewer');
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('from') || '') ? url.searchParams.get('from')! : '0000';
+    const to = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('to') || '') ? url.searchParams.get('to')! : '9999';
+    const plant = (url.searchParams.get('plant') || '').trim().toUpperCase();
+    const items = (await env.DB.prepare('SELECT id, at, by_user, plant, day, title, note FROM send_conf WHERE day >= ?1 AND day <= ?2 AND (?3 = \'\' OR plant = ?3) ORDER BY day DESC, id DESC LIMIT 200').bind(from, to, plant).all<Row>()).results;
+    const ids = items.map((x) => Number(x.id));
+    const files = ids.length ? (await env.DB.prepare('SELECT id, conf_id, name, mime, size FROM send_file WHERE conf_id IN (SELECT value FROM json_each(?1)) ORDER BY id').bind(JSON.stringify(ids)).all<Row>()).results : [];
+    const latest = await env.DB.prepare('SELECT MAX(id) m FROM send_conf').first<{ m: number | null }>();
+    return json({ items: items.map((x) => ({ ...x, files: files.filter((f) => f.conf_id === x.id) })), latest: latest?.m ?? 0 });
+  }
+  if (req.method === 'POST') {
+    const s = await requireUser(env, req, 'editor');
+    const b = (await req.json().catch(() => ({}))) as { plant?: string; day?: string; title?: string; note?: string; files?: { name: string; mime?: string; b64: string }[] };
+    const plant = String(b.plant ?? '').trim().toUpperCase().slice(0, 40);
+    const day = String(b.day ?? '');
+    if (!plant) throw new HttpError(400, 'Choose the plant.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HttpError(400, 'Choose the date.');
+    const files = (b.files ?? []).filter((f) => f && f.name && f.b64).slice(0, 10);
+    if (!files.length) throw new HttpError(400, 'Attach the mail (.msg / .eml) or its files.');
+    for (const f of files) if (f.b64.length > 20_000_000) throw new HttpError(413, `${f.name} is too big (15 MB at most).`);
+    const title = String(b.title ?? '').trim().slice(0, 300) || files[0].name;
+    const at = now();
+    const ins = await d1Retry(() => env.DB.prepare('INSERT INTO send_conf (at, by_user, plant, day, title, note) VALUES (?,?,?,?,?,?)').bind(at, s.u, plant, day, title, String(b.note ?? '').slice(0, 2000)).run());
+    const id = Number(ins.meta.last_row_id);
+    try {
+      for (const f of files) {
+        const parts = Math.max(1, Math.ceil(f.b64.length / SEND_PART));
+        const size = Math.floor((f.b64.length * 3) / 4) - (f.b64.endsWith('==') ? 2 : f.b64.endsWith('=') ? 1 : 0);
+        const fr = await d1Retry(() => env.DB.prepare('INSERT INTO send_file (conf_id, name, mime, size, parts) VALUES (?,?,?,?,?)').bind(id, String(f.name).slice(0, 200), String(f.mime || 'application/octet-stream').slice(0, 100), size, parts).run());
+        const fid = Number(fr.meta.last_row_id);
+        for (let i = 0; i < parts; i++) {
+          const q = env.DB.prepare('INSERT OR REPLACE INTO send_part (file_id, n, data) VALUES (?,?,?)').bind(fid, i, f.b64.slice(i * SEND_PART, (i + 1) * SEND_PART));
+          await d1Retry(() => q.run());
+        }
+      }
+    } catch (e) {
+      // never half kept: the confirmation goes with its files
+      await env.DB.prepare('DELETE FROM send_part WHERE file_id IN (SELECT id FROM send_file WHERE conf_id = ?)').bind(id).run();
+      await env.DB.batch([env.DB.prepare('DELETE FROM send_file WHERE conf_id = ?').bind(id), env.DB.prepare('DELETE FROM send_conf WHERE id = ?').bind(id)]);
+      throw e;
+    }
+    // the bell (main system and portal) and a live message
+    let pn = plant;
+    try { pn = (await env.DB.prepare('SELECT name FROM plant_info WHERE UPPER(code) = ?').bind(plant).first<{ name: string | null }>())?.name || plant; } catch { /* the code */ }
+    const ntitle = `Sending Confirmation · ${pn} · ${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}`;
+    let nid = 0;
+    try { const n = await env.DB.prepare('INSERT INTO notify (at, by_user, kind, title, detail, rid) VALUES (?,?,?,?,?,?)').bind(at, s.u, 'sending', ntitle, title, null).run(); nid = Number(n.meta.last_row_id); } catch { /* the list still has it */ }
+    if (env.HUB) {
+      try {
+        const hub = env.HUB.get(env.HUB.idFromName(hubName(env)));
+        if (nid) await hub.fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'notify', id: nid, kind: 'sending', title: ntitle, detail: title, rid: null, by: s.u, at }) });
+        await hub.fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'sending', id, plant, name: pn, day, title, by: s.u, at }) });
+      } catch { /* the pages read again */ }
+    }
+    await env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(at, s.u, 'sending', `${ntitle} — ${title} (${files.length} file${files.length === 1 ? '' : 's'})`).run().catch(() => {});
+    return json({ ok: true, id });
+  }
+  if (req.method === 'DELETE') {
+    const s = await requireUser(env, req, 'editor');
+    const id = Number(url.searchParams.get('id'));
+    const c = await env.DB.prepare('SELECT plant, day, title FROM send_conf WHERE id = ?').bind(id).first<Row>();
+    if (!c) throw new HttpError(404, 'No such confirmation.');
+    await env.DB.prepare('DELETE FROM send_part WHERE file_id IN (SELECT id FROM send_file WHERE conf_id = ?)').bind(id).run();
+    await env.DB.batch([env.DB.prepare('DELETE FROM send_file WHERE conf_id = ?').bind(id), env.DB.prepare('DELETE FROM send_conf WHERE id = ?').bind(id),
+      env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'sending', `Removed Sending Confirmation ${c.plant} · ${c.day} — ${c.title}`)]);
+    if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'sending', id, removed: true }) }); } catch { /* */ } }
+    return json({ ok: true });
+  }
+  throw new HttpError(405, 'Method not allowed.');
+}
+
 async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionContext) {
   const url = new URL(req.url);
   const env = inboxEnv(env0, 'active');
@@ -5950,6 +6045,9 @@ const PURGE_PARTS: [string, string, string][] = [
   ['Email auto mails', 'inbox_mail', 'at < ?2'],
   ['Email auto files', 'inbox_file', 'mail_id NOT IN (SELECT id FROM inbox_mail)'],
   ['Email auto file parts', 'inbox_part', 'file_id NOT IN (SELECT id FROM inbox_file)'],
+  ['Sending confirmations', 'send_conf', 'day < ?1'],
+  ['Sending confirmation files', 'send_file', 'conf_id NOT IN (SELECT id FROM send_conf)'],
+  ['Sending confirmation file parts', 'send_part', 'file_id NOT IN (SELECT id FROM send_file)'],
   ['Usage counts', 'live_day', 'day < ?1'],
   ['Usage counts', 'live_ep', 'day < ?1'],
 ];
@@ -8295,6 +8393,7 @@ export default {
       else if (p === '/api/notify' || p === '/api/notify/read') res = await handleNotify(env, req, p);
       else if (p === '/api/history-keep') res = await handleHistoryKeep(env, req);
       else if (p === '/api/inbox' || p.startsWith('/api/inbox/')) res = await handleInbox(env, req, p, ctx);
+      else if (p === '/api/sending' || p.startsWith('/api/sending/')) res = await handleSending(env, req, p);
       else if (p === '/api/repick') res = await handleRepick(env, req);
       else if (p === '/api/used') res = await handleUsed(env, req);
       else if (p === '/api/remark-report') res = await handleRemarkReport(env, req);
