@@ -1,4 +1,5 @@
 'use client';
+import { UiModeSwitch, useUiMode } from '@/lib/uimode';
 import { MaintBar } from '@/components/Maintenance';
 import ThemeToggle from './ThemeToggle';
 import SmartCoach from './SmartCoach';
@@ -212,22 +213,25 @@ export default function Shell({ children, admin, allowGuest }: { children: React
     return () => { subs.current.delete(fn); };
   }, []);
 
+  useUiMode(); // v243: keeps html[data-ui] (Simple / Advanced) in step on every page
+
   if (!user) return null;
 
   // the week plan is retired: the home page is the day plan (Pick 1, 2 … per plant)
+  // v243: grouped in the order of the day's work; the rarely used pages are Advanced only (the search finds every page)
   const nav: NavItem[] = guest ? [{ href: '/', label: 'Day plan' }, { href: '/week/', label: 'Week plan' }] : [
-    { href: '/', label: 'Day plan', hint: 'dashboard · Pick 1, 2 … per plant' },
-    { href: '/week/', label: 'Week plan', hint: 'week' },
-    { href: '/upload/', label: 'Uploads', hint: 'ZMMBE Korber ZINSR ZROLLMGT reports' },
-    { href: '/dispatch/', label: 'Pick & Dispatch', hint: 'pick workspace packing list history' },
-    { href: '/data/', label: 'Data', hint: 'tables' },
-    { href: '/remark-report/', label: 'Remark report', hint: 'remarks plan picked auto manual excel date range' },
-    { href: '/auto/', label: 'Email auto', hint: 'gmail mail plan reports auto pick packing list reply' },
-    { href: '/mail-guide/', label: 'Email guide', hint: 'mail subject which task delete ok zip manual pick packing list' },
-    { href: '/inventory/', label: 'Inventory', hint: 'SAP Korber reconciliation' },
-    { href: '/plan-check/', label: 'Plan Check', hint: 'sent check pick diagnosis' },
-    ...(user.role === 'admin' ? [{ href: '/settings/', label: 'Settings', hint: 'users backup' }] : []),
-    { href: '/readme/', label: 'README', hint: 'help how it works guide rules' },
+    { href: '/', label: 'Day plan', hint: 'dashboard · Pick 1, 2 … per plant', group: 'Daily work' },
+    { href: '/upload/', label: 'Uploads', hint: 'ZMMBE Korber ZINSR ZROLLMGT reports', group: 'Daily work' },
+    { href: '/dispatch/', label: 'Pick & Dispatch', hint: 'pick workspace packing list history', group: 'Daily work' },
+    { href: '/week/', label: 'Week plan', hint: 'week', group: 'Reports' },
+    { href: '/remark-report/', label: 'Remark report', hint: 'remarks plan picked auto manual excel date range', group: 'Reports' },
+    { href: '/plan-check/', label: 'Plan Check', hint: 'sent check pick diagnosis', group: 'Reports', adv: true },
+    { href: '/inventory/', label: 'Inventory', hint: 'SAP Korber reconciliation', group: 'Reports', adv: true },
+    { href: '/data/', label: 'Data', hint: 'tables', group: 'Reports', adv: true },
+    { href: '/auto/', label: 'Email auto', hint: 'gmail mail plan reports auto pick packing list reply', group: 'Email' },
+    { href: '/mail-guide/', label: 'Email guide', hint: 'mail subject which task delete ok zip manual pick packing list', group: 'Email' },
+    ...(user.role === 'admin' ? [{ href: '/settings/', label: 'Settings', hint: 'users backup', group: 'Help & settings' }] : []),
+    { href: '/readme/', label: 'README', hint: 'help how it works guide rules', group: 'Help & settings' },
   ];
   const here = nav.find((n) => isOn(n.href, path))?.label ?? '';
   const liveText = state === 'live' ? 'Live' : state === 'connecting' ? 'Connecting…' : 'Updates on activity';
@@ -265,19 +269,20 @@ export default function Shell({ children, admin, allowGuest }: { children: React
             <div className="bar-in">
               <button type="button" className="side-burger" onClick={() => setSideOpen(true)} aria-label="Open the menu"><Icon d={ICON.menu} size={20} /></button>
               <nav className="crumb" aria-label="You are here"><span>{DIV_NAME[div]}</span><Icon d={ICON.chev} size={13} /><b>{here}</b></nav>
-              <span className="ver-badge" title={`Website ${APP_VERSION}${apiV ? ` · Worker API ${apiV}` : ''}`}>{APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span>
-              {season && <span className="season-chip" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
+              <span className="ver-badge adv-only" title={`Website ${APP_VERSION}${apiV ? ` · Worker API ${apiV}` : ''}`}>{APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span>
+              {season && <span className="season-chip adv-only" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
               {user && !guest && <NotifyBell subscribe={subscribe} toast={toast} />}
               <CommandSearch items={nav} />
               <div className="bar-right">
                 {!guest && user.role !== 'viewer' && <Link className="btn primary sm new-btn" href="/upload/"><Icon d={ICON.plus} size={16} />Upload</Link>}
-                <Credit compact />
+                <UiModeSwitch compact />
+                <span className="adv-only"><Credit compact /></span>
                 <ThemeToggle />
                 <span className={`live ${state === 'live' ? 'on' : state === 'offline' ? 'off' : ''}`} title={online.length ? 'Online: ' + online.join(', ') : ''}>
                   <i />{liveText}
                 </span>
                 {!guest && owners && (
-                  <label className="view-user" title="Whose plan and picks to show">
+                  <label className={`view-user${viewU ? '' : ' adv-only'}`} title="Whose plan and picks to show">
                     <span>Data of</span>
                     <select value={viewU} onChange={(e) => { setViewUser(e.target.value); location.reload(); }} aria-label="Data of">
                       <option value="">All users</option>
@@ -288,7 +293,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
               </div>
             </div>
         {/* v126: live data and who is signed in — at the top of every page */}
-        <div className="top-status" role="status" aria-live="off">
+        <div className="top-status adv-only" role="status" aria-live="off">
           <span className={`ts-live ${inflight > 0 ? 'on' : ''}`} title={`${today ? `Whole system today (${today.day}, every user — resets at 12:00 midnight): ${today.rows.toLocaleString()} rows processed = ${today.read.toLocaleString()} read + ${today.written.toLocaleString()} written · ${today.reqs.toLocaleString()} requests\n` : ''}${meter ? `This tab since it opened (${new Date(meter.since).toLocaleTimeString()}): ${meter.requests.toLocaleString()} requests · ${meter.queries.toLocaleString()} database queries · ${meter.read.toLocaleString()} rows read · ${meter.written.toLocaleString()} rows written · ${fmtBytes(meter.bytes)} received` : ''}`}>
             <i />Live data: {inflight > 0 ? <b>{inflight} running</b> : 'idle'}
             {today ? <> · Today <b>{fmtN(today.rows)}</b> rows processed <span className="muted">({fmtN(today.read)} read · {fmtN(today.written)} written · {fmtN(today.reqs)} requests · resets 12:00 AM)</span></>

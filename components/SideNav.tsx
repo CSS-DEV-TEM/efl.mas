@@ -8,7 +8,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-export interface NavItem { href: string; label: string; hint?: string }
+export interface NavItem { href: string; label: string; hint?: string; /** v243: the menu group */ group?: string; /** v243: Advanced view only (search still finds it) */ adv?: boolean }
 
 const P: Record<string, React.ReactNode> = {
   '/': <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" />,
@@ -115,14 +115,17 @@ export function SideNav({ items, path, onGo }: { items: NavItem[]; path: string 
           transition: pill.down ? `bottom ${fast}, top ${slow}` : `top ${fast}, bottom ${slow}`,
         }} />
       )}
-      {items.map((n) => (
+      {items.map((n, i) => (
         <React.Fragment key={n.href}>
-          <Link href={n.href} className={isOn(n.href, path) ? 'on' : ''} title={n.label} onClick={onGo} aria-current={isOn(n.href, path) ? 'page' : undefined}>
+          {n.group && n.group !== items[i - 1]?.group && (
+            <span className={`side-group${items.filter((x) => x.group === n.group).every((x) => x.adv) ? ' adv-only' : ''}`} aria-hidden>{n.group}</span>
+          )}
+          <Link href={n.href} className={`${isOn(n.href, path) ? 'on' : ''}${n.adv && !isOn(n.href, path) ? ' adv-only' : ''}`} title={n.label} onClick={onGo} aria-current={isOn(n.href, path) ? 'page' : undefined}>
             <Icon d={iconOf(n.href)} />
             <span className="side-label">{n.label}</span>
           </Link>
           {isOn(n.href, path) && secs.length > 1 && (
-            <div className="side-sub" role="group" aria-label={`${n.label} — parts`}>
+            <div className="side-sub adv-only" role="group" aria-label={`${n.label} — parts`}>
               {secs.map((x) => (
                 <button key={x.id} type="button" className={act === x.id ? 'on' : ''} title={x.label}
                   onClick={() => { document.getElementById(x.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); onGo?.(); }}>{x.label}</button>

@@ -1,4 +1,5 @@
 'use client';
+import { setUiMode } from '@/lib/uimode';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageLoading } from '@/components/Loader';
 import Link from 'next/link';
@@ -483,21 +484,21 @@ export default function Dashboard({ planType = 'week' }: { planType?: 'week' | '
           {unfiltered && prevW && thisW && <span className="s">vs {weekLabel(prevW.week)}: {fmt(prevW.lines)} {delta(thisW.lines, prevW.lines)}</span>}
           <div className="meter"><span style={{ width: `${t.lines ? (t.done / t.lines) * 100 : 0}%`, background: 'var(--ok)' }} /></div></div>
         <div className="kpi"><span className="k">Required QTY</span><span className="v"><CountUp value={t.qty} format={compact} /></span><span className="s" title="QTY − Assigned">Variance {compact(t.variance)}</span>{unfiltered && prevW && thisW && <span className="s">vs {weekLabel(prevW.week)}: {compact(prevW.qty)} {delta(thisW.qty, prevW.qty, false, true)}</span>}</div>
-        <div className="kpi"><span className="k">Full UR stock</span><span className="v"><CountUp value={t.ur} format={compact} /></span><span className="s" title="In the warehouse (not at the plant storage locations 40 / 70 / 75)">QI {compact(t.qi)} · Block {compact(t.block)} in the warehouse</span></div>
-        <div className="kpi"><span className="k">KFC / PFC UR</span><span className="v"><CountUp value={t.kfc_ur} format={compact} /></span><span className="s">PFC {compact(t.pfc_ur)}</span></div>
-        <div className="kpi"><span className="k">Plan UR</span><span className="v"><CountUp value={planUr.v} format={compact} /></span><span className="s" title="Each line's QTY, at most what its UR covers: picked / dispatched + UR left (a pick does not lower it)">of QTY {compact(t.qty)} · {fmt(planUr.short)} lines short</span>
+        <div className="kpi adv-only"><span className="k">Full UR stock</span><span className="v"><CountUp value={t.ur} format={compact} /></span><span className="s" title="In the warehouse (not at the plant storage locations 40 / 70 / 75)">QI {compact(t.qi)} · Block {compact(t.block)} in the warehouse</span></div>
+        <div className="kpi adv-only"><span className="k">KFC / PFC UR</span><span className="v"><CountUp value={t.kfc_ur} format={compact} /></span><span className="s">PFC {compact(t.pfc_ur)}</span></div>
+        <div className="kpi adv-only"><span className="k">Plan UR</span><span className="v"><CountUp value={planUr.v} format={compact} /></span><span className="s" title="Each line's QTY, at most what its UR covers: picked / dispatched + UR left (a pick does not lower it)">of QTY {compact(t.qty)} · {fmt(planUr.short)} lines short</span>
           <div className="meter"><span style={{ width: `${t.qty ? Math.min(100, (planUr.v / t.qty) * 100) : 0}%`, background: 'var(--ok)' }} /></div></div>
         {rep && <>
-          <div className="kpi"><span className="k">Transfer notes</span><span className="v"><CountUp value={rep.tnCount} format={(n) => fmt(n)} /></span><span className="s" title="ZMM_TRR transfer requests of these SO lines">{fmt(rep.tnLines)} SO/LI lines · {compact(rep.tnQty)} QTY{rep.tnUr > 1e-9 ? ` · TN-UR ${compact(rep.tnUr)}` : ''}</span></div>
-          <div className="kpi"><span className="k">Alrady send</span><span className="v"><CountUp value={rep.sent} format={compact} /></span><span className="s" title="ZMMBE at the plant storage locations (40 / 70 / 75)">{fmt(rep.sentN)} SO/LI lines · at the plant</span></div>
-          <div className={`kpi ${rep.qiN ? 'warn' : ''}`}><span className="k">QI</span><span className="v"><CountUp value={rep.qi} format={compact} /></span><span className="s" title="SO QI stock (ZMMBE, every storage location — as in the plan report) — not picked until released">{fmt(rep.qiN)} SO/LI lines{rep.qiSent > 0.0005 ? ` · ${compact(rep.qiSent)} at the plant` : ''}</span></div>
-          <div className={`kpi ${rep.blockN ? 'bad' : ''}`}><span className="k">Block</span><span className="v"><CountUp value={rep.block} format={compact} /></span><span className="s" title="SO Blocked stock (ZMMBE, every storage location — as in the plan report) — not picked until released">{fmt(rep.blockN)} SO/LI lines{rep.blockSent > 0.0005 ? ` · ${compact(rep.blockSent)} at the plant` : ''}</span></div>
-          <button type="button" className="kpi kpi-btn em" disabled={repIds.length !== 1} onClick={() => repIds.length === 1 && setReportRid(repIds[0])}
+          <div className="kpi adv-only"><span className="k">Transfer notes</span><span className="v"><CountUp value={rep.tnCount} format={(n) => fmt(n)} /></span><span className="s" title="ZMM_TRR transfer requests of these SO lines">{fmt(rep.tnLines)} SO/LI lines · {compact(rep.tnQty)} QTY{rep.tnUr > 1e-9 ? ` · TN-UR ${compact(rep.tnUr)}` : ''}</span></div>
+          <div className="kpi adv-only"><span className="k">Alrady send</span><span className="v"><CountUp value={rep.sent} format={compact} /></span><span className="s" title="ZMMBE at the plant storage locations (40 / 70 / 75)">{fmt(rep.sentN)} SO/LI lines · at the plant</span></div>
+          <div className={`kpi ${rep.qiN ? 'warn' : 'adv-only'}`}><span className="k">QI</span><span className="v"><CountUp value={rep.qi} format={compact} /></span><span className="s" title="SO QI stock (ZMMBE, every storage location — as in the plan report) — not picked until released">{fmt(rep.qiN)} SO/LI lines{rep.qiSent > 0.0005 ? ` · ${compact(rep.qiSent)} at the plant` : ''}</span></div>
+          <div className={`kpi ${rep.blockN ? 'bad' : 'adv-only'}`}><span className="k">Block</span><span className="v"><CountUp value={rep.block} format={compact} /></span><span className="s" title="SO Blocked stock (ZMMBE, every storage location — as in the plan report) — not picked until released">{fmt(rep.blockN)} SO/LI lines{rep.blockSent > 0.0005 ? ` · ${compact(rep.blockSent)} at the plant` : ''}</span></div>
+          <button type="button" className="kpi kpi-btn em adv-only" disabled={repIds.length !== 1} onClick={() => repIds.length === 1 && setReportRid(repIds[0])}
             title={repIds.length === 1 ? 'Open the plan report — the lines the warehouse can send now' : 'Choose one Pick to open its plan report'}>
             <span className="k">Posibal pending</span><span className="v"><CountUp value={rep.possible} format={compact} /></span><span className="s">{fmt(rep.possibleN)} line{rep.possibleN === 1 ? '' : 's'} can be sent now</span></button>
         </>}
-        <div className="kpi"><span className="k">PL rolls</span><span className="v"><CountUp value={plRolls.rolls} format={(n) => fmt(n)} /></span><span className="s" title="Rolls on the Packing List of these lines (a pallet picked in pieces counts once)">{compact(plRolls.qty)} QTY on the Packing List</span></div>
-        <div className={`kpi ${plRolls.cut ? 'warn' : ''}`}><span className="k">Cut rolls</span><span className="v"><CountUp value={plRolls.cut} format={(n) => fmt(n)} /></span><span className="s" title="Rolls picked for less than the whole roll (they go on the KFC / PFC Cut Roll sheets)">{plRolls.rolls ? `${Math.round((plRolls.cut / plRolls.rolls) * 100)}% of the rolls · ${compact(plRolls.cutQty)} QTY` : 'no rolls picked'}</span></div>
+        <div className="kpi adv-only"><span className="k">PL rolls</span><span className="v"><CountUp value={plRolls.rolls} format={(n) => fmt(n)} /></span><span className="s" title="Rolls on the Packing List of these lines (a pallet picked in pieces counts once)">{compact(plRolls.qty)} QTY on the Packing List</span></div>
+        <div className={`kpi ${plRolls.cut ? 'warn' : 'adv-only'}`}><span className="k">Cut rolls</span><span className="v"><CountUp value={plRolls.cut} format={(n) => fmt(n)} /></span><span className="s" title="Rolls picked for less than the whole roll (they go on the KFC / PFC Cut Roll sheets)">{plRolls.rolls ? `${Math.round((plRolls.cut / plRolls.rolls) * 100)}% of the rolls · ${compact(plRolls.cutQty)} QTY` : 'no rolls picked'}</span></div>
         <div className="kpi"><span className="k">Picked</span><span className="v"><CountUp value={pickedQty} format={compact} /></span><span className="s" title={`Rolls = the rolls on the Packing List (a roll picked for several SO lines, or in pieces, counts once)${pickedRolls !== plRolls.rolls ? ` · ${fmt(pickedRolls)} roll picks over the SO lines` : ''}`}>{fmt(pickedLines)} SO/LI lines · {fmt(plRolls.rolls)} rolls</span></div>
         {(
           <div className="kpi ok"><span className="k">Dispatched</span><span className="v"><CountUp value={t.dispatched} format={compact} /></span>
@@ -508,10 +509,11 @@ export default function Dashboard({ planType = 'week' }: { planType?: 'week' | '
         <div className="kpi"><span className="k">Stock coverage</span><span className="v"><CountUp value={t.lines ? (t.cov.Covered / t.lines) * 100 : 0} format={(n) => Math.round(n) + '%'} /></span>
           <span className="s">lines with UR ≥ QTY</span>
           <div className="meter">{COVERAGES.map((c) => <span key={c} title={`${c}: ${t.cov[c]}`} style={{ width: `${t.lines ? (t.cov[c] / t.lines) * 100 : 0}%`, background: COV_COLOR[c] }} />)}</div></div>
+        <button type="button" className="kpi kpi-btn simple-only more-figs" onClick={() => setUiMode('advanced')} title="Show every figure (Advanced view)"><span className="k">More figures</span><span className="v" style={{ fontSize: 18 }}>＋ 10</span><span className="s">UR, KFC / PFC, transfer notes, QI, Block, posibal pending, PL rolls… (Advanced)</span></button>
       </section>}
 
       {data && rows.length > 0 && (
-        <section className="ins-wrap" aria-labelledby="ins-title">
+        <section className="ins-wrap adv-only" aria-labelledby="ins-title">
           <div className="ins-head">
             <span className="ins-spark" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7z" fill="currentColor" /><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" fill="currentColor" opacity=".7" /></svg>
@@ -574,8 +576,8 @@ export default function Dashboard({ planType = 'week' }: { planType?: 'week' | '
       {!data && !err && <PageLoading label={isDay ? 'Loading the day plan…' : 'Calculating the week plan from the latest uploads…'} tiles={8} rows={8} />}
       {data && rows.length === 0 ? (
         <div className="card empty">
-          <strong>No weekly plan yet</strong>
-          <span>Upload the weekly plan and the ZMMBE report to start tracking.</span>
+          <strong>{isDay ? 'No day plan yet' : 'No weekly plan yet'}</strong>
+          <span>{isDay ? 'Create the day and its Pick on the Uploads page, then upload the plan and its reports.' : 'Upload the weekly plan and the ZMMBE report to start tracking.'}</span>
           {canEdit && <Link className="btn primary" href="/upload/">Go to uploads</Link>}
         </div>
       ) : (

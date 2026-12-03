@@ -128,6 +128,11 @@ function replyDone_() {
       // the templates come as a page with ✉ New mail buttons (the plain text is there too)
       if (x.html) opts.htmlBody = x.html + '<pre style="font-family:Consolas,monospace;font-size:12px;color:#555">' + String(x.menu || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
       if (x.status === 'error') m.reply(body, opts); else m.replyAll(body, opts);
+      // the Packing List to the addresses saved in Settings → Email auto (a separate mail, with a summary)
+      if (x.send && x.send.to && x.send.to.length) {
+        try { GmailApp.sendEmail(x.send.to.join(','), x.send.subject, TAG_ + '\\n' + x.send.text, { htmlBody: x.send.html, attachments: opts.attachments, name: 'MAS Email auto' }); }
+        catch (e) { Logger.log('Packing List mail: ' + e); } // the reply went: never twice
+      }
     }
     call_('/api/inbox/sent', 'post', { id: x.id });
   });
@@ -155,6 +160,16 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
       toast(`${r.list.length} planner team address${r.list.length === 1 ? '' : 'es'} saved`);
     } catch (e) { setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setSavingFrom(false); }
   };
+  // v242: every Packing List also goes to these addresses (a separate mail with a summary)
+  const [plTo, setPlTo] = useState('');
+  const [plToSaved, setPlToSaved] = useState<string[] | null>(null);
+  useEffect(() => { void api<{ list: string[] }>('/api/inbox/plto').then((r) => { setPlToSaved(r.list); setPlTo(r.list.join('\n')); }).catch(() => setPlToSaved([])); }, []);
+  const savePlTo = async () => {
+    setSavingFrom(true);
+    try { const r = await api<{ list: string[] }>('/api/inbox/plto', { method: 'POST', body: { list: plTo } }); setPlToSaved(r.list); setPlTo(r.list.join('\n')); toast(`Packing Lists go to ${r.list.length} address${r.list.length === 1 ? '' : 'es'}`); }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setSavingFrom(false); }
+  };
+  const plToDirty = plToSaved !== null && plTo.split(/[\s,;]+/).filter(Boolean).map((x) => x.toLowerCase()).join('\n') !== plToSaved.join('\n');
   const fromDirty = fromSaved !== null && from.split(/[\s,;]+/).filter(Boolean).map((x) => x.toLowerCase()).join('\n') !== fromSaved.join('\n');
   const make = async () => {
     if (k?.set && !(await askConfirm('Make a new Email auto key? The old key stops working — put the new script in Gmail.'))) return;
@@ -191,6 +206,13 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
         <span style={{ display: 'grid', gap: 8, minWidth: 260, flex: 1, maxWidth: 420 }}>
           <textarea value={from} onChange={(e) => setFrom(e.target.value)} rows={6} placeholder={'janithaa@efl.global\nisankaw@efl.global'} aria-label="Planner team addresses" />
           <button className="btn primary" disabled={savingFrom || !fromDirty} onClick={() => void saveFrom()}>{savingFrom ? 'Saving…' : 'Save addresses'}</button>
+        </span>
+      </div>
+      <div className="set-row ea-from">
+        <span><b>Send every Packing List to</b><small>After Email auto runs a Pick, its Packing List goes to these addresses too — a separate mail with a summary (system, plant, day, Pick ID, Normal / Offsite, lines and QTY picked, not picked, the link). One per line. Empty = only the reply to the mail.{plToSaved ? ` Saved: ${plToSaved.length}.` : ''}</small></span>
+        <span style={{ display: 'grid', gap: 8, minWidth: 260, flex: 1, maxWidth: 420 }}>
+          <textarea value={plTo} onChange={(e) => setPlTo(e.target.value)} rows={4} placeholder={'stores@efl.global\ndispatch@efl.global'} aria-label="Send every Packing List to" />
+          <button className="btn primary" disabled={savingFrom || !plToDirty} onClick={() => void savePlTo()}>{savingFrom ? 'Saving…' : 'Save addresses'}</button>
         </span>
       </div>
       <label className="set-row"><span><b>Gmail label</b><small>The script puts this label on the mails it worked (to see them in Gmail).</small></span><input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} style={{ maxWidth: 220 }} /></label>

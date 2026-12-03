@@ -138,17 +138,17 @@ export default function DayPickBar({ day, setDay, rid, setRid, toast, refreshKey
             <option value="">Plant…</option>
             {plants.map((p) => <option key={p.code} value={p.code.toUpperCase()}>{p.name ? `${p.name} (${p.code})` : p.code}</option>)}
           </select>
-          <input className="dpb-job" value={newJob} onChange={(e) => setNewJob(e.target.value)} maxLength={60} placeholder="JOB ID (optional)" aria-label="JOB ID of the new Pick (optional)" />
+          <input className="dpb-job adv-only" value={newJob} onChange={(e) => setNewJob(e.target.value)} maxLength={60} placeholder="JOB ID (optional)" aria-label="JOB ID of the new Pick (optional)" />
           <button className="btn sm primary" onClick={createPick} disabled={!day}>+ Create Pick</button>
         </span>}
         {cur?.pick_uid && <span className="dpb-uid" title="The system's unique ID of this Pick">Pick ID <b>{cur.pick_uid}</b></span>}
-        {cur && <span className="dpb-jobid" title="JOB ID of this Pick">JOB ID <b>{cur.job_id || '—'}</b>{canEdit && <button className="btn sm" onClick={editJob} aria-label="Edit the JOB ID">✎</button>}</span>}
+        {cur && <span className={`dpb-jobid${cur.job_id ? '' : ' adv-only'}`} title="JOB ID of this Pick">JOB ID <b>{cur.job_id || '—'}</b>{canEdit && <button className="btn sm" onClick={editJob} aria-label="Edit the JOB ID">✎</button>}</span>}
         {cur && <button className="btn sm" onClick={() => setReport(true)} title="The plan report of this Pick (AVALABALE, ALRADY SEND, Pending, POSIBAL PENDING, QI, BLOCK, TRANSFER NOTE) — on screen and as Excel">📋 Plan report</button>}
         {report && rid && <PlanReport rid={rid} onClose={() => setReport(false)} />}
         {kAfter !== null && <KorberAfter scopeRid={kAfter} pickName={ridName} toast={toast} onClose={() => setKAfter(null)} />}
         {cur && !boss && cur.imported === 1 && cur.created_by === getSession()?.user.username && <button className="btn sm danger" onClick={deleteWithHistory} title="This Pick was made from your Packing List: delete it with its plan and its picks">Delete imported Pick</button>}
         {boss && cur && <button className="btn sm danger" onClick={deletePick} title="Delete this Pick with its plan and its own reports">Delete Pick</button>}
-        {boss && cur && <button className="btn sm danger" onClick={deleteWithHistory} title="Delete this Pick with its plan, reports AND its pick history (picks, packing lists, rejected rolls, balances)">Delete Pick + history</button>}
+        {boss && cur && <button className="btn sm danger adv-only" onClick={deleteWithHistory} title="Delete this Pick with its plan, reports AND its pick history (picks, packing lists, rejected rolls, balances)">Delete Pick + history</button>}
       </div>
       {!rid ? <div className="notice warn" style={{ marginTop: 10 }}>Choose or create a Pick — the plan and the reports are uploaded to a Pick.</div> : (
         <div className="dpb-reports">
@@ -157,7 +157,7 @@ export default function DayPickBar({ day, setDay, rid, setRid, toast, refreshKey
             const pickSrc = ['zinr', 'zcoment', 'korber', 'zroll', 'ztrr'].includes(r.src);
             return (
               <div key={r.src} className={`dpb-rep ${r.uses}`}>
-                <div className="dpb-h"><b>{REPORT_NAME[r.src]}</b><span className={`pill ${r.uses === 'own' ? 'ok' : r.uses === 'shared' ? 'warn' : r.src === 'zcoment' ? 'mute' : 'bad'}`}>{r.uses === 'own' ? 'this Pick' : r.uses === 'shared' ? 'shared' : r.src === 'zcoment' ? 'optional' : 'missing'}</span></div>
+                <div className="dpb-h"><b>{REPORT_NAME[r.src]}</b><span className={`pill ${r.uses === 'own' ? 'ok' : r.uses === 'shared' ? 'warn' : r.src === 'zcoment' || r.src === 'ztrr' ? 'mute' : 'bad'}`}>{r.uses === 'own' ? 'this Pick' : r.uses === 'shared' ? 'shared' : r.src === 'zcoment' || r.src === 'ztrr' ? 'optional' : 'missing'}</span></div>
                 <div className="dpb-n">{fmt(r.rows)} <span className="muted">{r.src === 'plan' ? 'lines' : 'rows'}</span></div>
                 <div className="muted small">{u ? `${u.file_name || ''} · ${u.uploaded_by} · ${ago(u.uploaded_at)}` : r.src === 'plan' || r.src === 'zmmbe' ? 'Drop the file in the upload list below' : r.src === 'zcoment' ? 'Not needed — rolls get their lot from ZROLLMGT Mat. Doc' : 'Not uploaded yet'}</div>
                 {r.uses === 'shared' && <div className="muted small">Uses the shared report until this Pick gets its own.</div>}

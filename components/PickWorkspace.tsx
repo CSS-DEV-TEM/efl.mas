@@ -530,11 +530,21 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
     } catch (e) { toast(e instanceof Error ? e.message : 'Could not change the hold.'); }
   };
 
+  // v243 (Simple view): the Pick data card shows only when a report the Pick needs is missing (Uploads has them all)
+  const pdMissing = !!rid && PICK_SRCS.some((p) => !p.optional && p.src !== 'zcoment' && p.src !== 'ztrr' && (status?.reports?.find((x) => x.src === p.src)?.uses ?? 'none') === 'none');
   return (
     <>
-      <HistorySearch />
+      {!bot && (
+        <div className="steps-guide simple-only" aria-label="How to pick">
+          <span className="sg"><i>1</i><span><b>Choose the Pick</b><small>Day and Pick at the top of the page.</small></span></span>
+          <button type="button" className="sg" onClick={() => document.getElementById('rp-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><i>2</i><span><b>Pick all matched</b><small>The orange button — picks every line its rolls match.</small></span></button>
+          <button type="button" className="sg" onClick={() => document.getElementById('rp-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><i>3</i><span><b>Needs manual</b><small>Pick the rest one by one (the “Needs manual” tab).</small></span></button>
+          <button type="button" className="sg" onClick={() => document.getElementById('ph-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><i>4</i><span><b>Packing List</b><small>Download it under “Pick history &amp; Packing List”.</small></span></button>
+        </div>
+      )}
+      <div className="adv-only"><HistorySearch /></div>
 
-      <section className="card" aria-labelledby="pd-title">
+      <section className={`card${pdMissing ? '' : ' adv-only'}`} aria-labelledby="pd-title">
         <h2 id="pd-title">Pick data {rid ? <span className="pill accent" style={{ marginLeft: 6 }}>{label || rid}</span> : null}</h2>
         {!rid && isWk && <div className="notice warn" style={{ margin: '6px 0' }}>Week plan: choose the <b>Plant</b> at the top — each plant of a week has its own reports (ZMMBE, ZINSR, SHADE, ZROLLMGT, KORBER, ZMM_TRR). Every plant&apos;s lines are still picked from that plant&apos;s reports.</div>}
         {!rid && !isWk && <div className="notice warn" style={{ margin: '6px 0' }}>Choose a Pick at the top: every Pick has its own ZINSR and Korber Inventory. (All picks of the day: the reports shown are the shared ones.)</div>}
@@ -545,7 +555,7 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
             return (
               <div key={p.src} className="pick-up">
                 <div><b>{p.title}</b> <span className="pill mute">{fmt(cnt(p.src))} rows</span>{' '}
-                  {(() => { const u0 = status?.reports?.find((x) => x.src === p.src)?.uses; return rid && u0 ? <span className={`pill ${u0 === 'own' || u0 === 'all' ? 'ok' : u0 === 'shared' ? 'warn' : p.optional ? 'mute' : 'bad'}`}>{u0 === 'own' ? 'this Pick' : u0 === 'shared' ? 'shared' : u0 === 'all' ? 'all Picks · 24 h' : p.optional ? 'optional' : 'missing'}</span> : null; })()}</div>
+                  {(() => { const u0 = status?.reports?.find((x) => x.src === p.src)?.uses; return rid && u0 ? <span className={`pill ${u0 === 'own' || u0 === 'all' ? 'ok' : u0 === 'shared' ? 'warn' : p.optional || p.src === 'ztrr' ? 'mute' : 'bad'}`}>{u0 === 'own' ? 'this Pick' : u0 === 'shared' ? 'shared' : u0 === 'all' ? 'all Picks · 24 h' : p.optional || p.src === 'ztrr' ? 'optional' : 'missing'}</span> : null; })()}</div>
                 <span className="muted small">{u ? `${u.file_name || ''} · ${u.uploaded_by} · ${ago(u.uploaded_at)}` : p.hint}</span>
                 {p.src === 'korber' && (() => {
                   const a = status?.reports?.find((x) => x.src === 'korber')?.all;
@@ -583,13 +593,13 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
               </div>
             )}
             {canEdit && manualBlocked && <span className="pill bad mb-pill" role="status" title={mBlock?.msg || undefined}>🔒 Manual pick blocked{mBlock?.until ? ` until ${new Date(mBlock.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} — use Pick all matched</span>}
-            {canEdit && rid && <label className={'auto-bal' + (autoBal ? ' on' : '')} title="Auto balance pick (this device): after the 1st Pick all matched, each time a new ZMMBE (SAP report) shows new UR, the balance lines are picked by themselves with the same matching — until the plan is complete. Only one device takes each run; keep this tab open."><input type="checkbox" checked={autoBal} onChange={(e) => flipAuto(e.target.checked)} /> Auto balance pick{autoBal ? ' · on' : ''}</label>}
+            {canEdit && rid && <label className={'auto-bal adv-only' + (autoBal ? ' on' : '')} title="Auto balance pick (this device): after the 1st Pick all matched, each time a new ZMMBE (SAP report) shows new UR, the balance lines are picked by themselves with the same matching — until the plan is complete. Only one device takes each run; keep this tab open."><input type="checkbox" checked={autoBal} onChange={(e) => flipAuto(e.target.checked)} /> Auto balance pick{autoBal ? ' · on' : ''}</label>}
             {canEdit && <button className="btn primary run-all" disabled={!!run && !run.finished} onClick={() => void runAll()} title={autoKind === 'offsite' && autoRules.allowOffsite ? 'Offsite: pick every All-match roll, the last roll cut to the exact QTY' : 'Normal: pick every All-match roll, then tally the cut roll balances'}>⚡ Pick all matched{autoRules.allowOffsite ? ` · ${autoKind === 'offsite' ? 'Offsite' : 'Normal'}` : ''}</button>}
-            <button className="btn" disabled={repBusy} aria-busy={repBusy || undefined} onClick={() => void downloadReport()} title="Excel: the lines on screen with their State, and every roll of each line — can it be picked, and why not">{repBusy ? 'Preparing…' : '📄 Plan → Pick report'}</button>
+            <button className="btn adv-only" disabled={repBusy} aria-busy={repBusy || undefined} onClick={() => void downloadReport()} title="Excel: the lines on screen with their State, and every roll of each line — can it be picked, and why not">{repBusy ? 'Preparing…' : '📄 Plan → Pick report'}</button>
             {ended && <button type="button" className="pill accent de-pill" title={`Day ended by ${ended.by_user} at ${new Date(ended.at).toLocaleString()} — the day's Pick reports were cleared; the Day end report has the final state. Click to download it.`} onClick={() => void downloadLatest('dayend', viewDay).catch((e) => toast(e instanceof Error ? e.message : 'Not found'))}>🌙 Day ended · {ended.by_user} · ⬇ report</button>}
             {isBossUser && canEdit && /^\d{4}-\d{2}-\d{2}$/.test(week) && <button className="btn dayend-btn" onClick={() => setDayEnd(true)} title="Day end: the day's full report is saved in the system, then the day's Pick reports are deleted (plan, picks and history stay)">🌙 Day end</button>}
-            {rid && <button className="btn" onClick={() => setReconOpen(true)} title="Korber ↔ SAP tally: every Material of this Pick — SAP UR, ZROLLMGT rolls and Korber rolls, and what differs">🔄 Korber ↔ SAP tally</button>}
-            {canEdit && <button className="btn" onClick={() => setImportOpen(true)} title="A Packing List file (this system's format) into this Pick: its rolls are saved as picks of the Pick's SO lines">⬆ Import Packing List</button>}
+            {rid && <button className="btn adv-only" onClick={() => setReconOpen(true)} title="Korber ↔ SAP tally: every Material of this Pick — SAP UR, ZROLLMGT rolls and Korber rolls, and what differs">🔄 Korber ↔ SAP tally</button>}
+            {canEdit && <button className="btn adv-only" onClick={() => setImportOpen(true)} title="A Packing List file (this system's format) into this Pick: its rolls are saved as picks of the Pick's SO lines">⬆ Import Packing List</button>}
             {importOpen && <ImportPLDialog week={week} label={label || week} toast={toast} onClose={(changed) => { setImportOpen(false); if (changed) { reload(); setHistKey((k) => k + 1); } }} />}
           </div>
         </div>
@@ -613,7 +623,7 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
               <span className="pick-tab-label">{g}</span>
               <div className="seg" role="group" aria-label={g}>
                 {tabs.map(([k, t, tip]) => (
-                  <button key={k} role="tab" aria-selected={scope === k} className={scope === k ? 'on' : ''} title={tip}
+                  <button key={k} role="tab" aria-selected={scope === k} className={`${scope === k ? 'on' : ''}${(k === 'open' || k === 'hold') && scope !== k ? ' adv-only' : ''}`} title={tip}
                     onClick={() => { setScope(k); if (k === 'pending') setWhy(''); if (k === 'manual' || k === 'possible' || k === 'ready') setByView('lines'); }}>
                     {t} <span className={`tab-n ${k === 'manual' && scopeN.manual ? 'warn' : k === 'possible' && scopeN.possible ? 'hot' : ''}`}>{(k === 'manual' || k === 'ready') && scanning ? '…' : fmt(scopeN[k])}</span>
                   </button>
@@ -2076,7 +2086,7 @@ function RejectedRolls({ canEdit, toast, onChanged }: { canEdit: boolean; toast:
   };
   const open = (rows || []).filter((r) => !r.replaced_by).length;
   return (
-    <section className="card" aria-labelledby="rj-title">
+    <section className={`card${open > 0 ? '' : ' adv-only'}`} aria-labelledby="rj-title">
       <div className="sheet-top">
         <div>
           <h2 id="rj-title">Rejected rolls {open > 0 && <span className="pill bad" style={{ marginLeft: 6 }}>{open} to replace</span>}</h2>
