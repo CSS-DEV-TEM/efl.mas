@@ -887,7 +887,7 @@ export function packingListWorkbook(h: PickHistory, opts: { korberSheet?: boolea
     U.book_append_sheet(wb, pws, 'Plan');
   }
   if (opts.korberSheet !== false && h.korberHeader) {
-    U.book_append_sheet(wb, korberSheet(h.korberHeader, korberPicks), 'Korber Inventory');
+    U.book_append_sheet(wb, korberSheet(h.korberHeader, korberPicks, opts.jobs), 'Korber Inventory');
   }
   return wb;
 }
@@ -993,12 +993,17 @@ function pickedRow(raw: unknown[], header: string[], qty: number): unknown[] {
  * The picked rolls in the Korber Inventory format (the uploaded file's columns, Actual Qty = the picked QTY), and after them
  * Cut Roll | Korber Qty | Balance Qty. A cut roll's row is red: "CUT", the roll's Korber QTY and what stays on the shelf.
  */
-function korberSheet(korberHeader: unknown[], picks: PickRoll[]) {
+function korberSheet(korberHeader: unknown[], picks: PickRoll[], jobs?: Record<string, string>) {
   const U = XLSXS.utils;
-  const header = korberHeader.map(hn);
+  // v244: the Pick's JOB ID goes in the Customer Po Number column (added when the Korber file has none)
+  const hasJob = !!jobs && picks.some((p) => jobs[p.week]);
+  let head0 = korberHeader as (string | number)[];
+  let po = head0.map(hn).findIndex((h) => /^customer po( number| no| num)?$/.test(h));
+  if (hasJob && po < 0) { head0 = [...head0, 'Customer Po Number']; po = head0.length - 1; }
+  const header = head0.map(hn);
   const qi = header.indexOf('actual qty');
-  const n = korberHeader.length;
-  const aoa: (string | number | null)[][] = [[...(korberHeader as (string | number)[]), 'Cut Roll', 'Korber Qty', 'Balance Qty']];
+  const n = head0.length;
+  const aoa: (string | number | null)[][] = [[...head0, 'Cut Roll', 'Korber Qty', 'Balance Qty']];
   const cut: number[] = [];
   // the pieces of one pallet (picked in parts) are one row; it is "CUT" only when they add up to less than the roll
   const by = new Map<string, { p: PickRoll; raw: unknown[]; qty: number; full: number }>();
@@ -1011,6 +1016,7 @@ function korberSheet(korberHeader: unknown[], picks: PickRoll[]) {
   for (const x of by.values()) {
     const row = pickedRow(x.raw, header, x.qty) as (string | number | null)[];
     while (row.length < n) row.push(null);
+    if (hasJob && po >= 0 && jobs![x.p.week]) row[po] = jobs![x.p.week];
     const full = Math.round(x.full * 1000) / 1000;
     if (x.full > 0 && x.qty < x.full - 0.0005) { cut.push(aoa.length); row.push('CUT', full, Math.round(Math.max(0, x.full - x.qty) * 1000) / 1000); }
     else row.push(null, full || null, null);
@@ -1025,11 +1031,11 @@ function korberSheet(korberHeader: unknown[], picks: PickRoll[]) {
 }
 
 /** The picked rolls only (the marked picks, or all), in the Korber Inventory format; cut rolls marked (see korberSheet). */
-export function korberWorkbook(h: PickHistory, ids?: Set<number> | number[]) {
+export function korberWorkbook(h: PickHistory, ids?: Set<number> | number[], jobs?: Record<string, string>) {
   const only = ids ? new Set(ids) : null;
   const picks = h.picks.filter((p) => !p.cancelled_at && (!only || !only.size || only.has(p.req_id)) && h.requests.some((r) => r.id === p.req_id && !r.cancelled_at));
   const wb = XLSXS.utils.book_new();
-  XLSXS.utils.book_append_sheet(wb, korberSheet(h.korberHeader || [], picks), 'Sheet1');
+  XLSXS.utils.book_append_sheet(wb, korberSheet(h.korberHeader || [], picks, jobs), 'Sheet1');
   return wb;
 }
 

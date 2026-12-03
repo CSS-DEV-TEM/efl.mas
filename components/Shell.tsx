@@ -332,6 +332,16 @@ export default function Shell({ children, admin, allowGuest }: { children: React
       )}
       {user.role === 'admin' && <MaintBar />}
       {children}
+          {/* v246: on a phone, the day's three pages at the bottom of the screen */}
+          {!guest && (
+            <nav className="tabbar" aria-label="Main">
+              {[['/', 'Today', 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z'], ['/upload/', 'Uploads', 'M12 16V4M6 10l6-6 6 6M4 20h16'], ['/dispatch/', 'Pick', 'M4 7h16M4 12h10M4 17h7M17 15l2 2 3-4']].map(([h, t, d]) => (
+                <Link key={h} href={h} className={(h === '/' ? path === '/' : path.startsWith(h)) ? 'on' : ''} aria-current={(h === '/' ? path === '/' : path.startsWith(h)) ? 'page' : undefined}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d={d} /></svg>{t}
+                </Link>
+              ))}
+            </nav>
+          )}
           <footer className="site-foot"><Logo size={22} /><span>EFL 3PL · MAS AUTOMATE PICK SYSTEM · {APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span><Credit /></footer>
         </div>
       </div>

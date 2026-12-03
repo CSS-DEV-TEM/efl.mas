@@ -9,7 +9,7 @@ import { useShell } from './Shell';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader, Skeleton } from '@/components/Loader';
-import { ApiError, api, getSession, isBossRole } from '@/lib/api';
+import { ApiError, api, getDiv, getSession, isBossRole } from '@/lib/api';
 import CompleteLine from '@/components/CompleteLine';
 import PlanReport, { type PlanReportRes } from '@/components/PlanReport';
 import { ago, avail, fmt, fmtDate, fmtQty, isDispatched, isDone, need, periodOf, type Line } from '@/lib/calc';
@@ -18,7 +18,7 @@ import { downloadLatest } from '@/lib/files';
 import { smartBest, smartSuggest, type Suggestion } from '@/lib/rollSuggest';
 import { startTask } from '@/lib/progress';
 import {
-  PICK_SRCS, type PLIssue, type NotPicked, notPickedWhy, korberWorkbook, ordinal, packingListWorkbook, saveWorkbook, uploadPickFile, korberCheckText, docText,
+  PICK_SRCS, type PLIssue, type NotPicked, notPickedWhy, korberWorkbook, ordinal, packingListWorkbook, saveWorkbook, workbookBytes, uploadPickFile, korberCheckText, docText,
   pickNote, parsePackingListFile, planPickWorkbook, type PPLine, type PPRoll, type PLPiece, type Candidate, type Candidates, type KorberRow, type SapFit, type ManualRoll, type NbOption, type NoBarcodeRoll, type PickHistory, type PickSrc,
 } from '@/lib/pick';
 
@@ -534,14 +534,20 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
   const pdMissing = !!rid && PICK_SRCS.some((p) => !p.optional && p.src !== 'zcoment' && p.src !== 'ztrr' && (status?.reports?.find((x) => x.src === p.src)?.uses ?? 'none') === 'none');
   return (
     <>
-      {!bot && (
-        <div className="steps-guide simple-only" aria-label="How to pick">
-          <span className="sg"><i>1</i><span><b>Choose the Pick</b><small>Day and Pick at the top of the page.</small></span></span>
-          <button type="button" className="sg" onClick={() => document.getElementById('rp-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><i>2</i><span><b>Pick all matched</b><small>The orange button — picks every line its rolls match.</small></span></button>
-          <button type="button" className="sg" onClick={() => document.getElementById('rp-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><i>3</i><span><b>Needs manual</b><small>Pick the rest one by one (the “Needs manual” tab).</small></span></button>
-          <button type="button" className="sg" onClick={() => document.getElementById('ph-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><i>4</i><span><b>Packing List</b><small>Download it under “Pick history &amp; Packing List”.</small></span></button>
-        </div>
-      )}
+      {!bot && rid && (() => {
+        // v246: where this Pick stands (read from the lines on screen — nothing is changed)
+        const anyPicked = rows.some((l) => (l.picked ?? 0) > 0);
+        const st = (i: number) => (i === 1 ? (pdMissing ? 'now' : 'done') : i === 2 ? (pdMissing ? '' : anyPicked ? 'done' : 'now') : i === 3 ? (anyPicked ? 'now' : '') : '');
+        const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return (
+          <div className="steps-guide" aria-label="Where this Pick stands">
+            <button type="button" className={`sg ${st(1)}`} onClick={() => go('pd-title')}><i>{st(1) === 'done' ? '✓' : 1}</i><span><b>Reports in</b><small>{pdMissing ? 'A report is missing — see Pick data.' : 'Plan, ZMMBE, ZINSR, Korber, ZROLLMGT.'}</small></span></button>
+            <button type="button" className={`sg ${st(2)}`} onClick={() => go('rp-title')}><i>{st(2) === 'done' ? '✓' : 2}</i><span><b>Pick all matched</b><small>The orange button — every line its rolls match.</small></span></button>
+            <button type="button" className={`sg ${st(3)}`} onClick={() => go('rp-title')}><i>3</i><span><b>Needs manual</b><small>Pick the rest one by one (the “Needs manual” tab).</small></span></button>
+            <button type="button" className={`sg ${st(4)}`} onClick={() => go('ph-title')}><i>4</i><span><b>Packing List</b><small>Download it — it is mailed to the saved addresses too.</small></span></button>
+          </div>
+        );
+      })()}
       <div className="adv-only"><HistorySearch /></div>
 
       <section className={`card${pdMissing ? '' : ' adv-only'}`} aria-labelledby="pd-title">
@@ -1714,6 +1720,9 @@ export type DayPL = { run: (day: string, rid?: string | string[], o?: { tally?: 
 /** v232: what the Email auto page gets back */
 export interface BotRun { picked: number; manual: number; lines: number; kind: 'normal' | 'offsite' }
 export interface BotJob { run: number; day: string; /** the Picks on the Packing List (default: this Pick) */ pl?: string[]; /** v235: as the mail chose */ kind?: 'normal' | 'offsite'; tally?: boolean; onDone: (r: { run: BotRun; pl: Awaited<ReturnType<DayPL['run']>>; error?: string }) => void }
+/** v245: a short hash of a text (the Packing List's content key) */
+const hashStr = (v: string) => { let h = 5381; for (let i = 0; i < v.length; i++) h = ((h << 5) + h + v.charCodeAt(i)) | 0; return `${v.length}-${(h >>> 0).toString(36)}`; };
+
 function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolean; toast: (m: string) => void; onChanged: () => void; plApi?: React.MutableRefObject<DayPL | null> }) {
   const [day, setDay0] = useState(histDay || today());
   const day0 = day;
@@ -1908,8 +1917,11 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
       if (tallyFail.length) toast(`Cut roll tally: ${tallyFail.length} not saved — ${tallyFail[0]}`);
       if (untallied.length) toast(`Cut roll balance not tallied (stays on the roll): ${untallied.length} roll${untallied.length === 1 ? '' : 's'} — ${untallied.slice(0, 3).join(' · ')}${untallied.length > 3 ? ' …' : ''}`);
       if (opts) { opts.capture({ wb, file, issues: issues.length, picks: target.length, tallied }); return; }
-      if (issues.length) { setPlCheck({ wb, file, issues }); if (tallied) toast(`${tallied} cut roll balance${tallied === 1 ? '' : 's'} tallied (${fmtQty(tallyQty)}) — on this Packing List`); }
-      else { saveWorkbook(wb, file); toast(`Packing List checked ✓${tallyMsg} — ${target.length} pick${target.length === 1 ? '' : 's'}: SAP lines and Korber rows are right${notPicked.length ? ` · ${notPicked.length} line${notPicked.length === 1 ? '' : 's'} not picked (sheet “Not Picked”)` : ''}`); }
+      // v245: the same picks (and QTY) = the same Packing List: mailed once to the saved addresses (Settings → Email auto)
+      const tIds = new Set(target.map((r) => r.id));
+      const mk = { rids: weeks, key: `${weeks.join(',')}|${hashStr(hh.picks.filter((x) => tIds.has(x.req_id) && !x.cancelled_at).map((x) => `${x.id}:${x.qty}`).sort().join(','))}` };
+      if (issues.length) { setPlCheck({ wb, file, issues, mk }); if (tallied) toast(`${tallied} cut roll balance${tallied === 1 ? '' : 's'} tallied (${fmtQty(tallyQty)}) — on this Packing List`); }
+      else { saveWorkbook(wb, file); void mailPL(wb, file, mk); toast(`Packing List checked ✓${tallyMsg} — ${target.length} pick${target.length === 1 ? '' : 's'}: SAP lines and Korber rows are right${notPicked.length ? ` · ${notPicked.length} line${notPicked.length === 1 ? '' : 's'} not picked (sheet “Not Picked”)` : ''}`); }
     } finally { setPlBusy(false); setPlProg(''); task.end(); }
   };
   const [plProg, setPlProg] = useState('');
@@ -1932,8 +1944,17 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
     return () => { if (plApi) plApi.current = null; };
   }, [plApi]);
   const [tallyOpen, setTallyOpen] = useState(false);
-  const [plCheck, setPlCheck] = useState<{ wb: ReturnType<typeof packingListWorkbook>; file: string; issues: PLIssue[] } | null>(null);
-  const downloadKorber = () => saveWorkbook(korberWorkbook(h!, new Set(target.map((r) => r.id))), `Korber_Picked_${day}${ptag}${tag}.xlsx`);
+  const [plCheck, setPlCheck] = useState<{ wb: ReturnType<typeof packingListWorkbook>; file: string; issues: PLIssue[]; mk: { rids: string[]; key: string } } | null>(null);
+  // v245: a Packing List downloaded here goes to the addresses of Settings → Email auto too (once per content; the Gmail script sends it)
+  const mailPL = async (wb: ReturnType<typeof packingListWorkbook>, file: string, mk: { rids: string[]; key: string }) => {
+    if (!canEdit || !mk.rids.length) return;
+    try {
+      const u = workbookBytes(wb); let b = ''; for (let i = 0; i < u.length; i += 0x8000) b += String.fromCharCode(...Array.from(u.subarray(i, i + 0x8000)));
+      const r = await api<{ off?: boolean; dup?: boolean; to?: number }>('/api/inbox/plmail', { method: 'POST', body: { div: getDiv(), rids: mk.rids, name: file, b64: btoa(b), key: mk.key } });
+      if (!r.off && !r.dup && r.to) toast(`📧 Packing List mailed to ${r.to} address${r.to === 1 ? '' : 'es'} (on the next Gmail script run)`);
+    } catch { /* an older Worker or no Email auto: the download is what matters */ }
+  };
+  const downloadKorber = () => saveWorkbook(korberWorkbook(h!, new Set(target.map((r) => r.id)), jobs), `Korber_Picked_${day}${ptag}${tag}.xlsx`);
   const markedQty = marked.reduce((t, r) => t + r.qty, 0);
   const cancel = async (path: string, what: string) => {
     if (!await askConfirm(`Cancel ${what}? It is deleted from the pick history and the roll${path.includes('/req/') ? 's become' : ' becomes'} pickable again.`)) return;
@@ -2025,7 +2046,7 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
               {warns.length > 0 && <><h3 className="plc-h warn">Checks — empty fields to look at ({warns.length})</h3>{list(warns)}</>}
               <div className="modal-foot"><span style={{ flex: 1 }} />
                 <button className="btn" onClick={() => setPlCheck(null)}>Cancel</button>
-                <button className={`btn ${errs.length ? 'danger' : 'primary'}`} onClick={() => { saveWorkbook(plCheck.wb, plCheck.file); setPlCheck(null); }}>Download anyway</button></div>
+                <button className={`btn ${errs.length ? 'danger' : 'primary'}`} onClick={() => { saveWorkbook(plCheck.wb, plCheck.file); void mailPL(plCheck.wb, plCheck.file, plCheck.mk); setPlCheck(null); }}>Download anyway</button></div>
             </div>
           </div>);
       })()}

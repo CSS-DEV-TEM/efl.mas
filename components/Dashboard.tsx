@@ -1,4 +1,5 @@
 'use client';
+import TodayPanel from './TodayPanel';
 import { setUiMode } from '@/lib/uimode';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageLoading } from '@/components/Loader';
@@ -393,6 +394,9 @@ export default function Dashboard({ planType = 'week' }: { planType?: 'week' | '
         );
       })()}
 
+      {isDay && data?.day && (data.rounds || []).length > 0 && (
+        <TodayPanel day={data.day} rounds={data.rounds || []} rows={rows} plantLabel={plantLabel} canEdit={canEdit} />
+      )}
       {isDay && data && (data.rounds || []).length > 0 && (
         <div className="chip-row rounds-row"><span className="weeks-label">Pick</span>
         <nav className="days rounds scroll" aria-label="Picks of the day">

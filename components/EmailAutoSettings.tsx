@@ -110,9 +110,10 @@ function sendNew_() {
 
 function replyDone_() {
   call_('/api/inbox/outbox').mails.forEach(function (x) {
-    var m = null; try { m = GmailApp.getMessageById(x.msg_id); } catch (e) { m = null; }
+    // a Packing List made on Pick & Dispatch has no mail to reply to: it only goes to the saved addresses
+    var m = null; if (x.status !== 'mailpl') { try { m = GmailApp.getMessageById(x.msg_id); } catch (e) { m = null; } }
+    var opts = { attachments: (x.att || []).map(function (a) { var d = call_('/api/inbox/pldata?id=' + a.id); return Utilities.newBlob(Utilities.base64Decode(d.b64), d.mime, d.name); }) };
     if (m) {
-      var opts = { attachments: (x.att || []).map(function (a) { var d = call_('/api/inbox/pldata?id=' + a.id); return Utilities.newBlob(Utilities.base64Decode(d.b64), d.mime, d.name); }) };
       var ids = (x.picks || []).map(function (p) { return (p.pick_id || '') + ' (' + p.rid + ')'; }).join(', ');
       var head = ids ? 'Pick ID: ' + ids + '\\n\\n' : '';
       var body = x.status === 'error'
@@ -128,11 +129,11 @@ function replyDone_() {
       // the templates come as a page with ✉ New mail buttons (the plain text is there too)
       if (x.html) opts.htmlBody = x.html + '<pre style="font-family:Consolas,monospace;font-size:12px;color:#555">' + String(x.menu || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
       if (x.status === 'error') m.reply(body, opts); else m.replyAll(body, opts);
-      // the Packing List to the addresses saved in Settings → Email auto (a separate mail, with a summary)
-      if (x.send && x.send.to && x.send.to.length) {
-        try { GmailApp.sendEmail(x.send.to.join(','), x.send.subject, TAG_ + '\\n' + x.send.text, { htmlBody: x.send.html, attachments: opts.attachments, name: 'MAS Email auto' }); }
-        catch (e) { Logger.log('Packing List mail: ' + e); } // the reply went: never twice
-      }
+    }
+    // the Packing List to the addresses saved in Settings → Email auto (a separate mail, with a summary)
+    if (x.send && x.send.to && x.send.to.length) {
+      try { GmailApp.sendEmail(x.send.to.join(','), x.send.subject, TAG_ + '\\n' + x.send.text, { htmlBody: x.send.html, attachments: opts.attachments, name: 'MAS Email auto' }); }
+      catch (e) { Logger.log('Packing List mail: ' + e); } // never twice
     }
     call_('/api/inbox/sent', 'post', { id: x.id });
   });
@@ -163,10 +164,11 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
   // v242: every Packing List also goes to these addresses (a separate mail with a summary)
   const [plTo, setPlTo] = useState('');
   const [plToSaved, setPlToSaved] = useState<string[] | null>(null);
-  useEffect(() => { void api<{ list: string[] }>('/api/inbox/plto').then((r) => { setPlToSaved(r.list); setPlTo(r.list.join('\n')); }).catch(() => setPlToSaved([])); }, []);
-  const savePlTo = async () => {
+  const [plManual, setPlManual] = useState(true);
+  useEffect(() => { void api<{ list: string[]; manual?: boolean }>('/api/inbox/plto').then((r) => { setPlToSaved(r.list); setPlTo(r.list.join('\n')); setPlManual(r.manual !== false); }).catch(() => setPlToSaved([])); }, []);
+  const savePlTo = async (manual = plManual) => {
     setSavingFrom(true);
-    try { const r = await api<{ list: string[] }>('/api/inbox/plto', { method: 'POST', body: { list: plTo } }); setPlToSaved(r.list); setPlTo(r.list.join('\n')); toast(`Packing Lists go to ${r.list.length} address${r.list.length === 1 ? '' : 'es'}`); }
+    try { const r = await api<{ list: string[]; manual?: boolean }>('/api/inbox/plto', { method: 'POST', body: { list: plTo, manual } }); setPlManual(r.manual !== false); setPlToSaved(r.list); setPlTo(r.list.join('\n')); toast(`Packing Lists go to ${r.list.length} address${r.list.length === 1 ? '' : 'es'}`); }
     catch (e) { setErr(e instanceof Error ? e.message : 'Could not save.'); } finally { setSavingFrom(false); }
   };
   const plToDirty = plToSaved !== null && plTo.split(/[\s,;]+/).filter(Boolean).map((x) => x.toLowerCase()).join('\n') !== plToSaved.join('\n');
@@ -212,6 +214,7 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
         <span><b>Send every Packing List to</b><small>After Email auto runs a Pick, its Packing List goes to these addresses too — a separate mail with a summary (system, plant, day, Pick ID, Normal / Offsite, lines and QTY picked, not picked, the link). One per line. Empty = only the reply to the mail.{plToSaved ? ` Saved: ${plToSaved.length}.` : ''}</small></span>
         <span style={{ display: 'grid', gap: 8, minWidth: 260, flex: 1, maxWidth: 420 }}>
           <textarea value={plTo} onChange={(e) => setPlTo(e.target.value)} rows={4} placeholder={'stores@efl.global\ndispatch@efl.global'} aria-label="Send every Packing List to" />
+          <label className="small" style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="checkbox" checked={plManual} disabled={savingFrom} onChange={(e) => { setPlManual(e.target.checked); void savePlTo(e.target.checked); }} /> Also the Packing Lists downloaded on Pick &amp; Dispatch (manual Picks) — each one once</label>
           <button className="btn primary" disabled={savingFrom || !plToDirty} onClick={() => void savePlTo()}>{savingFrom ? 'Saving…' : 'Save addresses'}</button>
         </span>
       </div>
