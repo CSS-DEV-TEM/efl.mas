@@ -78,10 +78,10 @@ export default function NotifyBell({ subscribe, toast }: { subscribe: (fn: (m: L
               {desk === 'default' && <button type="button" className="btn sm" onClick={() => { void Notification.requestPermission().then((p) => setDesk(p)); }}>Desktop alerts</button>}
               {desk === 'granted' && <span className="muted small">Desktop alerts on</span>}
             </header>
-            {!items.length ? <p className="muted nb-empty">No notifications yet. A plan uploaded from the MAS Plan Portal shows here.</p> : (
+            {!items.length ? <p className="muted nb-empty">No notifications yet. A plan uploaded from the MAS Plan Portal, and a Sending Confirmation saved, show here.</p> : (
               <ul>{items.map((n) => (
-                <li key={n.id} className={`nb-item k-${n.kind}`}>
-                  <span className="nb-ico" aria-hidden>⬆</span>
+                <li key={n.id} className={`nb-item k-${n.kind}`} onClick={n.kind === 'sending' ? () => { setOpen(false); location.href = '/sending/'; } : undefined} style={n.kind === 'sending' ? { cursor: 'pointer' } : undefined}>
+                  <span className="nb-ico" aria-hidden>{n.kind === 'sending' ? '✉' : '⬆'}</span>
                   <span><b>{n.title}</b>{n.detail && <small>{n.detail}</small>}<time dateTime={n.at}>{ago(n.at)}</time></span>
                 </li>))}</ul>
             )}

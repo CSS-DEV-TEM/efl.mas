@@ -17,6 +17,7 @@ const P: Record<string, React.ReactNode> = {
   '/dispatch/': <><path d="M2.5 6.5h11v9.5h-11z" /><path d="M13.5 9.5h4.2l3 3.2V16h-7.2" /><circle cx="6.5" cy="18" r="2" /><circle cx="17" cy="18" r="2" /></>,
   '/data/': <><ellipse cx="12" cy="5.5" rx="8" ry="3" /><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13" /><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
   '/mail-guide/': <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 10h10M7 14h6" /></>,
+  '/sending/': <><path d="M3 11.5 21 3l-6.5 18-3-7.5z" /><path d="m11.5 13.5 4-4" /></>,
   '/auto/': <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
   '/remark-report/': <><path d="M6 3h9l4 4v14H6z" /><path d="M15 3v4h4" /><path d="M9 12h7M9 15.5h7M9 19h4" /></>,
   '/inventory/': <><path d="M3 7.2 12 3l9 4.2-9 4.2z" /><path d="M3 7.2v9.6L12 21l9-4.2V7.2" /><path d="M12 11.4V21" /></>,

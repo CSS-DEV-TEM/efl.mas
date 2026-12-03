@@ -223,6 +223,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
     { href: '/', label: 'Day plan', hint: 'dashboard · Pick 1, 2 … per plant', group: 'Daily work' },
     { href: '/upload/', label: 'Uploads', hint: 'ZMMBE Korber ZINSR ZROLLMGT reports', group: 'Daily work' },
     { href: '/dispatch/', label: 'Pick & Dispatch', hint: 'pick workspace packing list history', group: 'Daily work' },
+    { href: '/sending/', label: 'Sending Confirmation', hint: 'sending conformation mail msg plant date portal notify download', group: 'Daily work' },
     { href: '/week/', label: 'Week plan', hint: 'week', group: 'Reports' },
     { href: '/remark-report/', label: 'Remark report', hint: 'remarks plan picked auto manual excel date range', group: 'Reports' },
     { href: '/plan-check/', label: 'Plan Check', hint: 'sent check pick diagnosis', group: 'Reports', adv: true },
