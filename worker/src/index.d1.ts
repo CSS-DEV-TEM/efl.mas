@@ -759,7 +759,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 159; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 160; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5154,6 +5154,10 @@ const cleanFrom = (v: unknown) => Array.from(new Set(String(Array.isArray(v) ? v
 async function inboxFrom(env: Env): Promise<string[]> {
   try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_from'").first<{ v: string }>(); return r ? cleanFrom(JSON.parse(r.v)) : []; } catch { return []; }
 }
+/** v242: where every Packing List made by Email auto is sent too (Settings → Email auto) — full addresses only */
+async function inboxPlTo(env: Env): Promise<string[]> {
+  try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'inbox_pl_to'").first<{ v: string }>(); return r ? cleanFrom(JSON.parse(r.v)).filter((x) => !x.startsWith('@')) : []; } catch { return []; }
+}
 const fromOk = (list: string[], from: unknown) => { const e = emailOf(from); return !!e && list.some((x) => (x.startsWith('@') ? e.endsWith(x) : e === x)); };
 /** v235: Email auto keeps its mails in MAS Active's database (one Gmail script for both systems); a mail's Pick is in the
  *  system the mail chose (opts.div) */
@@ -5560,11 +5564,51 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/outbox' && req.method === 'GET') {
     await inboxKeyOk(env, req);
     // v233: 'confirm' = the plan report goes to everyone on the mail (reply all) with the Pick ID; Pick all matched waits for an OK
-    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer') ORDER BY m.id LIMIT 20").all<Row>()).results;
+    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.from_addr, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer') ORDER BY m.id LIMIT 20").all<Row>()).results;
     const ids = rows.map((m) => Number(m.id));
     const files = ids.length ? (await env.DB.prepare("SELECT id, mail_id, name, kind FROM inbox_file WHERE kind IN ('pl', 'rep', 'ans') AND mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id").bind(JSON.stringify(ids)).all<Row>()).results : [];
     const picksOf = await inboxPicks(env0, rows);
     const site = await siteOf(env, req);
+    // v242: a Packing List made by Email auto also goes to the addresses saved in Settings (a separate mail, with a summary)
+    const plTo = await inboxPlTo(env);
+    const sendOf = new Map<number, { to: string[]; subject: string; text: string; html: string }>();
+    if (plTo.length) {
+      for (const m of rows.filter((x) => x.status === 'done' && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
+        const o = optsOf(m.opts); const d: InboxDiv = o.div ?? 'active'; const e = inboxEnv(env0, d);
+        const rids = String(m.rid ?? '').split(',').filter(Boolean);
+        const pk = picksOf(m);
+        const parts: { rid: string; uid: string; lines: number; qty: number; pLines: number; pQty: number; rolls: number }[] = [];
+        for (const r of rids) {
+          const pl = await e.DB.prepare('SELECT COUNT(*) n, ROUND(COALESCE(SUM(qty), 0), 3) q FROM plan WHERE week = ?').bind(r).first<Row>();
+          const pc = await e.DB.prepare("SELECT COUNT(*) n, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(DISTINCT so || '|' || li || '|' || item) l FROM picks WHERE week = ? AND cancelled_at IS NULL").bind(r).first<Row>();
+          parts.push({ rid: r, uid: pk.find((x) => x.rid === r)?.pick_id ?? '', lines: Number(pl?.n ?? 0), qty: Number(pl?.q ?? 0), pLines: Number(pc?.l ?? 0), pQty: Number(pc?.q ?? 0), rolls: Number(pc?.n ?? 0) });
+        }
+        const [day, plant] = [rids[0]?.slice(0, 10) ?? '', rids[0]?.split('~')[1] ?? ''];
+        const dd = day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}` : '';
+        const sys = d === 'kreeda' ? 'MAS Kreeda' : 'MAS Active';
+        const kind = o.kind === 'offsite' ? 'Offsite' : `Normal · ${o.tally === false ? 'no cut roll tally' : 'cut roll tally'}`;
+        const plf = files.filter((f) => f.mail_id === m.id && f.kind === 'pl').slice(-1)[0];
+        const link = m.pl_token ? plLink(site, String(m.pl_token)) : null;
+        const r3x = (v: number) => Math.round(v * 1000) / 1000;
+        const tot = parts.reduce((a, x) => ({ lines: a.lines + x.lines, qty: r3x(a.qty + x.qty), pLines: a.pLines + x.pLines, pQty: r3x(a.pQty + x.pQty), rolls: a.rolls + x.rolls }), { lines: 0, qty: 0, pLines: 0, pQty: 0, rolls: 0 });
+        const text = [
+          `Packing List — ${sys} · ${plant} · ${dd}`, '',
+          `Pick ID: ${parts.map((x) => `${x.uid} (${x.rid})`).join(', ')}`,
+          `Pick: ${kind}`,
+          `Plan: ${tot.lines} lines · QTY ${tot.qty}`,
+          `Picked: ${tot.pLines} lines · ${tot.rolls} rolls · QTY ${tot.pQty}`,
+          `Not picked: ${Math.max(0, tot.lines - tot.pLines)} lines · QTY ${r3x(Math.max(0, tot.qty - tot.pQty))}`,
+          `Packing List: ${plf?.name ?? ''} (attached)`,
+          ...(link ? [`Open it in the system (sign in): ${link}`] : []),
+          '', `Run: ${String(m.note ?? '')}`,
+          `Mail: “${String(m.subject ?? '')}” from ${String(m.from_addr ?? '')}`,
+        ].join('\n');
+        sendOf.set(Number(m.id), {
+          to: plTo, subject: `Packing List · ${plant} · ${dd} · ${parts.map((x) => x.uid).join(', ')} (${sys})`, text,
+          html: inboxCard({ status: 'done', div: d, picks: pk, text: text.split('\n').slice(2).join('\n'), link, plName: plf ? String(plf.name) : null, files: plf ? [String(plf.name)] : [] }),
+        });
+      }
+    }
     return json({ mails: rows.map((m) => {
       const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' ? 'pl' : m.status === 'answer' ? 'ans' : '';
       const att = files.filter((f) => f.mail_id === m.id && f.kind === kind).map((f) => ({ id: f.id, name: f.name }));
@@ -5577,7 +5621,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       const own = m.status === 'answer' ? (o as { html?: string }).html ?? null : null;
       const txt = ['check', 'confirm', 'answer'].includes(String(m.status)) ? String(o.ask ?? '') : String(m.note ?? (m.status === 'deleted' ? 'The Pick was deleted.' : ''));
       const html = own ?? inboxCard({ status: String(m.status), title: String(m.note ?? '').split(' — ')[0], div: o.div ?? null, picks, text: txt, err: o.err ?? null, link: m.pl_token && m.status === 'done' ? plLink(site, String(m.pl_token)) : null, plName: m.status === 'done' ? (pl[0]?.name as string | undefined) ?? null : null, files: (m.status === 'check' ? [] : pl).map((f) => String(f.name)) });
-      return { ...rest, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
+      return { ...rest, send: sendOf.get(Number(m.id)) ?? null, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
     }) });
   }
   // v234: a reply with no file — "OK" (Pick all matched may run) or "DELETE" (the Pick of the thread, or of the Pick ID in the
@@ -5682,6 +5726,20 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     return json({ ok: true });
   }
   // v238: the planner team's addresses (Admin) — GET / POST {list}
+  // v242: the addresses every Packing List goes to (Admin) — GET / POST {list}
+  if (p === '/api/inbox/plto') {
+    const s = await requireUser(env, req, req.method === 'GET' ? 'viewer' : 'admin');
+    if (req.method === 'POST') {
+      const b = (await req.json().catch(() => ({}))) as { list?: unknown };
+      const list = cleanFrom(b.list).filter((x) => !x.startsWith('@')).slice(0, 50);
+      await d1Retry(() => env.DB.batch([
+        env.DB.prepare("INSERT INTO config (k, v) VALUES ('inbox_pl_to', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify(list)),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `Packing List mail to: ${list.length} address${list.length === 1 ? '' : 'es'}`),
+      ]));
+      return json({ ok: true, list });
+    }
+    return json({ list: await inboxPlTo(env) });
+  }
   if (p === '/api/inbox/from') {
     const s = await requireUser(env, req, req.method === 'GET' ? 'viewer' : 'admin');
     if (req.method === 'POST') {

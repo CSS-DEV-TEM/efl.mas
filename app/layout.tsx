@@ -12,7 +12,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" suppressHydrationWarning>
       <head>
         {/* v148: the theme chosen on this device, set before the first paint (no flash) */}
-        <script dangerouslySetInnerHTML={{ __html: "try{var t=localStorage.getItem('mas-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}" }} />
+        <script dangerouslySetInnerHTML={{ __html: "try{var t=localStorage.getItem('mas-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}try{document.documentElement.setAttribute('data-ui',localStorage.getItem('mas-ui-mode')==='advanced'?'advanced':'simple')}catch(e){document.documentElement.setAttribute('data-ui','simple')}" }} />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
         <link

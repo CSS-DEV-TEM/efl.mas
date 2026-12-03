@@ -2410,3 +2410,31 @@ html[data-season] .login-wrap .login-bg { opacity: .25; }
 .ea-form { padding: 8px 10px; border: 1px dashed var(--line); border-radius: 12px; }
 .ea-form label { display: inline-flex; gap: 6px; align-items: center; }
 .ea-form select, .ea-form input[type=date] { min-height: 30px; }
+/* v243: Simple / Advanced view — Simple hides the parts marked Advanced (they stay mounted: nothing else changes) */
+html[data-ui="simple"] .adv-only { display: none !important; }
+html:not([data-ui="simple"]) .simple-only { display: none !important; }
+.ui-mode.compact button { padding: 4px 10px; font-size: 12px; }
+.ui-mode button[aria-checked="true"] { font-weight: 700; }
+.side-group { display: block; margin: 14px 14px 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: color-mix(in srgb, currentColor 45%, transparent); }
+.side-nav > .side-group:first-of-type { margin-top: 4px; }
+.app.side-min .side-group { visibility: hidden; height: 6px; margin: 6px 0; overflow: hidden; }
+/* the step guide on the main pages (Simple) */
+.steps-guide { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin: 0 0 14px; }
+.steps-guide .sg { flex: 1 1 180px; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); text-decoration: none; color: inherit; cursor: default; text-align: left; font: inherit; }
+.steps-guide a.sg, .steps-guide button.sg { cursor: pointer; }
+.steps-guide a.sg:hover, .steps-guide button.sg:hover { border-color: var(--accent); }
+.steps-guide .sg i { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-weight: 800; font-size: 13px; color: #fff; background: var(--accent); }
+.steps-guide .sg.done i { background: var(--ok); }
+.steps-guide .sg b { display: block; font-size: 13.5px; }
+.steps-guide .sg small { display: block; color: var(--ink-2); font-size: 12px; line-height: 1.35; margin-top: 2px; }
+.more-figs { align-self: center; }
+/* v243: the Pick list of Pick & Dispatch fits a phone (it ran 40 px past the screen) */
+.week-pick label { min-width: 0; max-width: 100%; }
+.week-pick select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+@media (max-width: 640px) { .week-pick { width: 100%; } .week-pick label { flex: 1 1 100%; } .week-pick select { width: 100%; } }
+/* v243: the Smart Coach on the right (on the left it covered page text next to the menu); toasts above it */
+.coach-orb { left: auto !important; right: max(18px, env(safe-area-inset-right)); }
+.coach-bubble { left: auto !important; right: calc(max(18px, env(safe-area-inset-right)) + 66px); }
+.coach-panel { left: auto !important; right: max(16px, env(safe-area-inset-right)); }
+.toasts { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 70px); }
+@media (max-width: 640px) { .steps-guide .sg { flex: 1 1 calc(50% - 8px); padding: 8px 10px; } .steps-guide .sg small { display: none; } }

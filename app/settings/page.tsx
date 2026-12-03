@@ -1,4 +1,5 @@
 'use client';
+import { UiModeSwitch } from '@/lib/uimode';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader } from '@/components/Loader';
 import Shell, { useShell } from '@/components/Shell';
@@ -321,6 +322,10 @@ function LookSettings({ toast }: { toast: (m: string) => void }) {
     <section className="card set-card">
       <h2>Look</h2>
       <div className="set-grid">
+        <div className="set-row">
+          <span><b>View (this browser)</b><small>Simple: the main work only — fewer figures, buttons and menu items, with step guides. Advanced: everything, as before. Only what is shown changes; also in the top bar.</small></span>
+          <UiModeSwitch />
+        </div>
         <label className="set-row">
           <span><b>Sri Lanka theme</b><small>Colours and moving motifs of a Sri Lankan festival. Everyone sees it (also the MAS Plan Portal). Only the look changes: no figure, rule or page.</small></span>
           <input type="checkbox" checked={on} disabled={busy} onChange={(e) => void save({ seasonTheme: e.target.checked })} aria-label="Sri Lanka theme" />

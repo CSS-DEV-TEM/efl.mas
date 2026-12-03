@@ -343,9 +343,15 @@ function Uploads() {
         </div>
       </div>
 
+      <div className="steps-guide simple-only" aria-label="How to upload">
+        <span className="sg"><i>1</i><span><b>Choose the day</b><small>Or “+ Create day” for a new one.</small></span></span>
+        <span className="sg"><i>2</i><span><b>Choose or create the Pick</b><small>Plant → “+ Create Pick”.</small></span></span>
+        <span className="sg"><i>3</i><span><b>Upload each report</b><small>Plan, ZMMBE, ZINSR, Korber, ZROLLMGT — the red “missing” cards.</small></span></span>
+        <a className="sg" href="/dispatch/"><i>4</i><span><b>Go to Pick &amp; Dispatch</b><small>Then press Pick all matched.</small></span></a>
+      </div>
       <DayPickBar day={day} setDay={setDay} rid={rid} setRid={setRid} toast={toast} refreshKey={barKey} onUploaded={() => { void loadStatus(); }} />
-      <UsedPallets canEdit={canEdit} toast={toast} />
-      <KorberLess toast={toast} pickName={(w) => { const m = /^(\d{4})-(\d{2})-(\d{2})~([^~]*)~(\d+)$/.exec(w); return m ? `${m[3]}-${m[2]} · ${m[4] === '-' ? 'No plant' : m[4]} · Pick ${m[5]}` : /^\d{4}-W\d{2}/.test(w) ? `Week plan ${w}` : w; }} />
+      <div className="adv-only"><UsedPallets canEdit={canEdit} toast={toast} /></div>
+      <div className="adv-only"><KorberLess toast={toast} pickName={(w) => { const m = /^(\d{4})-(\d{2})-(\d{2})~([^~]*)~(\d+)$/.exec(w); return m ? `${m[3]}-${m[2]} · ${m[4] === '-' ? 'No plant' : m[4]} · Pick ${m[5]}` : /^\d{4}-W\d{2}/.test(w) ? `Week plan ${w}` : w; }} /></div>
 
       <div className="tabs" role="tablist" style={{ margin: '4px 0 2px' }}>
         <button role="tab" aria-selected={tab === 'upload'} className={tab === 'upload' ? 'on' : ''} onClick={() => setTab('upload')}>Upload reports</button>
@@ -375,7 +381,7 @@ function Uploads() {
 
       {tab === 'upload' && <>
 
-      <section className="card" aria-labelledby="tpl-title">
+      <section className="card adv-only" aria-labelledby="tpl-title">
         <h2 id="tpl-title">Sample formats</h2>
         <div className="tpl-grid">
           {SRC_ORDER.map((s) => (
@@ -441,7 +447,7 @@ function Uploads() {
         </>
       )}
       {history.length > 0 && (
-        <section className="card" aria-labelledby="hist-title">
+        <section className="card adv-only" aria-labelledby="hist-title">
           <h2 id="hist-title">Recent uploads</h2>
           <p className="sub">Last {history.length} uploads, newest first.</p>
           <div className="wk-list">
@@ -451,7 +457,7 @@ function Uploads() {
           </div>
         </section>
       )}
-      <UploadedFiles toast={toast} />
+      <div className="adv-only"><UploadedFiles toast={toast} /></div>
       </>}
     </main>
   );
