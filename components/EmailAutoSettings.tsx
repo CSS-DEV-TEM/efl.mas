@@ -53,6 +53,17 @@ function fromOk_(list, from) { var e = emailOf_(from); return list.some(function
 function firstLine_(m) {
   return m.getPlainBody().split(/\\r?\\n/).map(function (l) { return l.trim(); }).filter(function (l) { return l; })[0] || '';
 }
+// v250: the mail's own words above the quoted mail (2,000 letters at most) — the AI reads them when on (Settings → AI help)
+function body_(m) {
+  var out = [];
+  var ls = m.getPlainBody().split(/\\r?\\n/);
+  for (var i = 0; i < ls.length; i++) {
+    var l = ls[i];
+    if (/^\\s*>/.test(l) || /^\\s*(On .+wrote:|From:\\s|-{2,}\\s*Original Message|_{5,})/i.test(l)) break;
+    out.push(l);
+  }
+  return out.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 2000);
+}
 // every reply of this script starts with this line — so the script never answers itself
 var TAG_ = '[MAS Email auto]';
 function cmdOf_(m) {
@@ -95,10 +106,10 @@ function sendNew_() {
       try {
         var files = filesOf_(m);
         if (files.length && sent >= 5) return;
-        if (files.length) { call_('/api/inbox/mail', 'post', { msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), files: files }); sent++; Utilities.sleep(1500); }
+        if (files.length) { call_('/api/inbox/mail', 'post', { msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), body: body_(m), files: files }); sent++; Utilities.sleep(1500); }
         else {
           var c = cmdOf_(m);
-          if (c) call_('/api/inbox/command', 'post', { cmd: c, text: firstLine_(m).slice(0, 300), msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), to: me });
+          if (c) call_('/api/inbox/command', 'post', { cmd: c, text: firstLine_(m).slice(0, 300), body: body_(m), msgId: id, threadId: th.getId(), from: m.getFrom(), subject: m.getSubject(), to: me });
         }
         th.addLabel(label);
       } catch (e) { Logger.log(e); return; }

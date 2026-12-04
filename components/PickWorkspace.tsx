@@ -16,6 +16,7 @@ import { ago, avail, fmt, fmtDate, fmtQty, isDispatched, isDone, need, periodOf,
 import { action } from '@/lib/smart';
 import { downloadLatest } from '@/lib/files';
 import { smartBest, smartSuggest, type Suggestion } from '@/lib/rollSuggest';
+import ManualSuggest from './ManualSuggest';
 import { startTask } from '@/lib/progress';
 import {
   PICK_SRCS, type PLIssue, type NotPicked, notPickedWhy, korberWorkbook, ordinal, packingListWorkbook, saveWorkbook, workbookBytes, uploadPickFile, korberCheckText, docText,
@@ -757,6 +758,9 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
 
       {holding && <HoldDialog line={holding} onClose={() => setHolding(null)} onSave={(r) => { const l = holding; setHolding(null); void setHold(l, r); }} />}
 
+
+      {/* v249: the lines Pick all matched cannot pick in full — why, and the rolls the system offers (read only) */}
+      {!bot && <ManualSuggest week={week} lines={rows.filter((l) => !l.hold && todo(l) > 1e-9)} canEdit={canEdit} blocked={manualBlocked} plan={(c) => autoPlan(autoRolls(c))} onPick={(l) => setPicking(l)} />}
 
       <PickHistoryCard key={histKey} canEdit={canEdit} toast={toast} onChanged={() => { reload(); setHistKey((k) => k + 1); }} plApi={plApi} />
 

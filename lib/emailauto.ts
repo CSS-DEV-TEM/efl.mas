@@ -18,6 +18,8 @@ export type PlantRef = { code: string; name: string | null };
 /** v235: what a mail chose (MAS Active / Kreeda, plant, day, Normal / Offsite, cut roll tally) and the question it was asked */
 export interface InboxOpts {
   stage?: 'check' | 'confirm'; div?: Div2; plant?: string | null; day?: string | null; detected?: { div: Div2; plant: string | null };
+  /** v250: what the AI read in the mail's text — a hint only, the person confirms */
+  aiHint?: { div: Div2 | null; plant: string | null; day: string | null; kind: 'normal' | 'offsite' | null; tally: boolean | null; note: string | null } | null;
   plants?: Partial<Record<Div2, PlantRef[]>>; usedOnly?: boolean;
   kind?: 'normal' | 'offsite'; tally?: boolean; allowOffsite?: boolean; kindDefault?: 'normal' | 'offsite';
   ask?: string; err?: string | null; reply?: string | null;
