@@ -6,6 +6,7 @@ import Shell, { useShell } from '@/components/Shell';
 import { ClearDatabase, UsersAdmin } from '@/components/AdminUsers';
 import BackupRestore from '@/components/BackupRestore';
 import HistoryKeep from '@/components/HistoryKeep';
+import AiSettings from '@/components/AiSettings';
 import EmailAutoSettings from '@/components/EmailAutoSettings';
 import DataManager from '@/components/DataManager';
 import Maintenance from '@/components/Maintenance';
@@ -25,7 +26,7 @@ export interface ManualBlock { on: boolean; until: string | null; msg: string; b
 export interface BlockLoc { wh: string; loc: string; note?: string }
 export interface PlantPair { plant: string; soPlant: string; link: string }
 
-const TABS = [['plants', 'Plants'], ['zmmbe', 'ZMMBE plants'], ['reports', 'Locations'], ['time', 'Time setup'], ['plans', 'Plans (data change)'], ['pick', 'Pick rules'], ['users', 'Users & roles'], ['data', 'Data manager'], ['backup', 'Backup & Restore'], ['database', 'Database'], ['api', 'Data API'], ['maint', 'Maintenance'], ['look', 'Look'], ['email', 'Email auto']] as const;
+const TABS = [['plants', 'Plants'], ['zmmbe', 'ZMMBE plants'], ['reports', 'Locations'], ['time', 'Time setup'], ['plans', 'Plans (data change)'], ['pick', 'Pick rules'], ['users', 'Users & roles'], ['data', 'Data manager'], ['backup', 'Backup & Restore'], ['database', 'Database'], ['api', 'Data API'], ['maint', 'Maintenance'], ['look', 'Look'], ['email', 'Email auto'], ['ai', 'AI help']] as const;
 type Tab = (typeof TABS)[number][0];
 
 /** Admin only: the system settings. Head accounts can do everything else but cannot open this page. */
@@ -58,6 +59,7 @@ function Settings() {
       {tab === 'maint' && <Maintenance toast={toast} />}
       {tab === 'look' && <LookSettings toast={toast} />}
       {tab === 'email' && <EmailAutoSettings toast={toast} />}
+      {tab === 'ai' && <AiSettings toast={toast} />}
     </main>
   );
 }

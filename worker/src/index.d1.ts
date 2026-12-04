@@ -18,6 +18,8 @@ export interface Env {
   ADMIN_USER?: string;
   ADMIN_PASSWORD?: string;
   ALLOWED_ORIGINS?: string; // comma separated, e.g. "https://shade.vercel.app,http://localhost:3000"
+  /** v249: Cloudflare Workers AI (Settings → Bindings → Workers AI, name AI) — optional: only the AI explanations use it */
+  AI?: { run(model: string, inputs: unknown, opts?: unknown): Promise<unknown> };
 }
 
 type Role = 'admin' | 'head' | 'editor' | 'viewer';
@@ -765,7 +767,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 162; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 164; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5178,6 +5180,8 @@ type InboxOpts = {
   plants?: Partial<Record<InboxDiv, { code: string; name: string | null }[]>>; usedOnly?: boolean;
   kind?: 'normal' | 'offsite'; tally?: boolean; allowOffsite?: boolean; kindDefault?: 'normal' | 'offsite';
   ask?: string; err?: string | null; reply?: string | null;
+  /** v250: what the AI read in the mail's text (a hint only — the person still confirms) */
+  aiHint?: AiHint | null;
 };
 const optsOf = (v: unknown): InboxOpts => { try { return v ? JSON.parse(String(v)) as InboxOpts : {}; } catch { return {}; } };
 /** the Pick IDs of a mail's Picks — in the mail's system */
@@ -5394,6 +5398,82 @@ function inboxTemplates(bot: string, pick: string | null): { text: string; html:
   });
   return { text, html, eml };
 }
+/** v250: AI in Email auto — what a planner's mail text says (system, plant, day, pick kind), as a hint the person confirms */
+type AiHint = { div: InboxDiv | null; plant: string | null; day: string | null; kind: 'normal' | 'offsite' | null; tally: boolean | null; note: string | null };
+const aiToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+/** one Workers AI call within the daily limit — null when AI is off, not connected, over the limit or fails (mail work goes on) */
+async function aiAsk(env: Env, system: string, user: string, maxTokens = 600, need: 'mail' | 'help' = 'help'): Promise<string | null> {
+  if (!env.AI) return null;
+  const c = await aiCfg(env);
+  if (!c.on || (need === 'mail' && !c.mail)) return null;
+  const key = `c_ai_use_${now().slice(0, 10)}`;
+  const used = Number((await udb(env).prepare('SELECT v FROM config WHERE k = ?').bind(key).first<{ v: string }>())?.v || 0);
+  if (used >= c.daily) return null;
+  await udb(env).prepare("INSERT INTO config (k, v) VALUES (?1, '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1").bind(key).run();
+  try { return aiText(await env.AI.run(AI_MODEL, { messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens: maxTokens, temperature: 0.1 })) || null; }
+  catch { return null; }
+}
+const aiJson = (t: string | null): Record<string, unknown> | null => { if (!t) return null; const m = /\{[\s\S]*\}/.exec(t); if (!m) return null; try { return JSON.parse(m[0]) as Record<string, unknown>; } catch { return null; } };
+const plantRefs = async (env0: Env) => {
+  const out: Partial<Record<InboxDiv, { code: string; name: string | null }[]>> = {};
+  for (const d of ['active', 'kreeda'] as InboxDiv[]) {
+    if (d === 'kreeda' && !env0.DB_KREEDA) continue;
+    try { out[d] = (await inboxEnv(env0, d).DB.prepare('SELECT code, name FROM plant_info ORDER BY sort, code').all<{ code: string; name: string | null }>()).results; } catch { /* */ }
+  }
+  return out;
+};
+async function aiMailHint(env0: Env, subject: string, body: string, files: string[]): Promise<AiHint | null> {
+  if (!(subject + body).trim()) return null;
+  const plants = await plantRefs(env0);
+  const sys = 'You read a planner\'s e-mail to a warehouse pick system and return ONLY a JSON object, no other text: '
+    + '{"system":"active"|"kreeda"|null,"plant":"<plant code from the list>"|null,"date":"YYYY-MM-DD"|null,"kind":"normal"|"offsite"|null,"tally":true|false|null,"note":"<one short English sentence of anything else asked, or null>"}. '
+    + 'Use null for anything the mail does not clearly say. The plant must be one of the listed codes (match by name or code; Sinhala or Singlish text too). '
+    + '"MAS Kreeda"/"Kreeda" = kreeda, "MAS Active"/"Active" = active. "today"/"ada"/"අද" = the given today, "tomorrow"/"heta"/"හෙට" = the next day. Dates like 25.11.2026 are day.month.year. '
+    + '"offsite" pick = kind offsite; "no tally"/"tally epa" = tally false.';
+  const user = JSON.stringify({ today: aiToday(), plants, subject: subject.slice(0, 300), body: body.slice(0, 2500), files: files.slice(0, 20) });
+  const j = aiJson(await aiAsk(env0, sys, user, 300, 'mail'));
+  if (!j) return null;
+  const div: InboxDiv | null = j.system === 'kreeda' && plants.kreeda ? 'kreeda' : j.system === 'active' ? 'active' : null;
+  const code = String(j.plant ?? '').trim().toUpperCase();
+  // the plant must be a real plant (of the system the mail names, else of either — MAS Active first)
+  const inDiv = (d: InboxDiv) => (plants[d] || []).some((p) => p.code.toUpperCase() === code);
+  const pdiv: InboxDiv | null = !code ? null : div && inDiv(div) ? div : inDiv('active') ? 'active' : inDiv('kreeda') ? 'kreeda' : null;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(j.date ?? '')) && !Number.isNaN(Date.parse(String(j.date))) ? String(j.date) : null;
+  const h: AiHint = { div: div ?? pdiv, plant: pdiv ? code : null, day, kind: j.kind === 'offsite' ? 'offsite' : j.kind === 'normal' ? 'normal' : null, tally: j.tally === true ? true : j.tally === false ? false : null, note: j.note ? String(j.note).slice(0, 200) : null };
+  return h.div || h.plant || h.day || h.kind || h.tally !== null || h.note ? h : null;
+}
+const AI_CMDS = ['STATUS', 'PLAN', 'REPORT', 'PICKS', 'PL', 'DAY', 'SO', 'PLANTS', 'HELP', 'EMAIL'];
+/** v250: a mail the system did not understand by its keywords → what it asks (a data question → the same answer as the keyword) */
+async function aiRoute(env0: Env, text: string, subject: string, th: { uid: string | null; waiting: string | null }): Promise<{ cmd: string; args: string; action: string | null; kind: string | null; tally: boolean | null; plant: string | null; lang: 'si' | 'en' } | null> {
+  const plants = await plantRefs(env0);
+  const sys = 'You route an e-mail sent to a warehouse pick system (MAS) to ONE of its read-only commands, and return ONLY JSON: '
+    + '{"cmd":"STATUS|PLAN|REPORT|PICKS|PL|DAY|SO|PLANTS|HELP|EMAIL|NONE","args":"<arguments>","action":"OK|DELETE|null","kind":"normal|offsite|null","tally":true|false|null,"plant":"<plant code>|null","lang":"si|en"}. '
+    + 'Commands: STATUS <PickID> = how a Pick stands (lines, picked, balance, reports); PLAN <PickID> = its plan lines; REPORT <PickID> = its plan report; '
+    + 'PICKS <PickID> = picked rolls; PL <PickID> = its Packing List; DAY <dd.mm.yyyy> [KREEDA] = the Picks of a day; SO <so> [LI <li>] = an SO line\'s plans and picks; '
+    + 'PLANTS = the plants; HELP = the guide; EMAIL = mail templates. A Pick ID looks like PK-261201-0008; if the mail does not give one, leave it out (the thread\'s Pick is used). '
+    + '"today"/"ada"/"අද" = the given today; write dates as dd.mm.yyyy. '
+    + 'action: OK only if the mail clearly asks to run / confirm the pick or the upload; DELETE only if it clearly asks to delete / cancel the Pick (these are never done from your answer — the person is asked to confirm). '
+    + 'cmd NONE when the mail is not a question to the system (thanks, a note to people, a signature). lang = si if the mail is in Sinhala or Singlish, else en.';
+  const user = JSON.stringify({ today: aiToday(), thread_pick_id: th.uid, thread_waits_for: th.waiting, plants, subject: subject.slice(0, 300), mail: text.slice(0, 2500) });
+  const j = aiJson(await aiAsk(env0, sys, user, 200, 'mail'));
+  if (!j) return null;
+  const cmd = String(j.cmd ?? '').toUpperCase();
+  const args = String(j.args ?? '').replace(/[^A-Za-z0-9 .\-/:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const action = j.action === 'OK' || j.action === 'DELETE' ? String(j.action) : null;
+  if (!AI_CMDS.includes(cmd) && !action) return null;
+  const code = String(j.plant ?? '').trim().toUpperCase();
+  const plant = code && Object.values(plants).some((l) => (l || []).some((p) => p.code.toUpperCase() === code)) ? code : null;
+  return { cmd: AI_CMDS.includes(cmd) ? cmd : 'NONE', args, action, kind: j.kind === 'offsite' || j.kind === 'normal' ? String(j.kind) : null, tally: j.tally === true ? true : j.tally === false ? false : null, plant, lang: j.lang === 'si' ? 'si' : 'en' };
+}
+/** v250: a short summary of the system's answer, in the mail's language — from that answer only */
+async function aiSummary(env0: Env, question: string, answer: string, lang: 'si' | 'en'): Promise<string | null> {
+  const sys = (lang === 'si'
+    ? 'පහත system answer එකේ තියෙන දේවල් විතරක් පාවිච්චි කරලා, ප්‍රශ්නයට සරල සිංහලෙන් (සිංහල අකුරින්) bullet 2–4කින් උත්තර දෙන්න. SO, Pick ID, QTY, rolls, Korber වගේ වචන ඉංග්‍රීසියෙන්ම තියන්න. '
+      + 'ගණන් answer එකේ තියෙන විදිහටම ලියන්න; අලුතින් ගණන් හදන්න හෝ ගණනය කරන්න එපා. Answer එකේ නැති දෙයක් නම් "system answer එකේ නැහැ" කියන්න.'
+    : 'Answer the question in 2–4 short bullets using ONLY the system answer below. Copy numbers exactly; never compute or invent numbers. If it is not in the answer, say so.');
+  return aiAsk(env0, sys, JSON.stringify({ question: question.slice(0, 1500), system_answer: answer.slice(0, 5000) }), 400, 'mail');
+}
+
 /** v236: a data question by mail → the answer (null: not a question) */
 async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div: InboxDiv; bot?: string }): Promise<InboxAnswer | null> {
   const t = text.trim().replace(/^(re|fw|fwd)\s*:\s*/gi, '').trim();
@@ -5541,6 +5621,78 @@ const inboxPing = async (env: Env, id: number) => { if (env.HUB) { try { await e
  * it (GET); a new one is a notification (the bell) and a live "sending" message, so the portal shows it at once.
  */
 const SEND_PART = 700000;
+/**
+ * v249: AI help (Cloudflare Workers AI) — explains, in Sinhala or English, why a plan line was not picked and what the
+ * system's own suggestions are. It only writes words from the facts the system gives it (the line, the reason, the rolls
+ * the system suggests): it never picks, never changes a rule, and the person still picks in the pick window, with every check.
+ * Off until an Admin turns it on (Settings → AI help) — company data goes to Cloudflare's AI. A daily limit keeps it in the
+ * free allowance (10,000 Neurons a day).
+ */
+const AI_MODEL = '@cf/google/gemma-4-26b-a4b-it';
+type AiCfg = { on: boolean; lang: 'si' | 'en'; daily: number; mail: boolean };
+async function aiCfg(env: Env): Promise<AiCfg> {
+  const rs = (await udb(env).prepare("SELECT k, v FROM config WHERE k IN ('ai_on', 'ai_lang', 'ai_daily', 'ai_mail')").all<{ k: string; v: string }>()).results;
+  const g = (k: string) => rs.find((x) => x.k === k)?.v;
+  return { on: g('ai_on') === '1', lang: g('ai_lang') === 'en' ? 'en' : 'si', daily: Math.max(1, Math.min(2000, Number(g('ai_daily') || 200) || 200)), mail: g('ai_mail') === '1' };
+}
+const AI_SYS: Record<'si' | 'en', string> = {
+  si: 'ඔබ MAS warehouse එකේ fabric roll pick කරන අයට උදව් කරන සහායකයෙක්. සරල සිංහලෙන් (සිංහල අකුරින්) පැහැදිලි කරන්න. SO, LI, Material, ZMMBE, ZINSR, ZCOMENT, ZROLLMGT, Korber, pallet, roll, lot, batch, shade, UR, QTY වගේ වචන ඉංග්‍රීසියෙන්ම තියන්න. '
+    + 'දීලා තියෙන JSON එකේ තියෙන දේවල් විතරක් පාවිච්චි කරන්න — අලුතින් ගණන්, pallet අංක, rules හෝ හේතු හදන්න එපා. ගණන් JSON එකේ තියෙන විදිහටම ලියන්න. '
+    + 'Pick එක කළා කියලා කවදාවත් කියන්න එපා: pick කරන්නේ user, system එකේ pick window එකෙන්, checks සියල්ලම එක්ක. '
+    + 'කෙටි bullet 3–6ක් ලියන්න: (1) pick නොවුණේ ඇයි, (2) system එක යෝජනා කරන rolls, (3) pick කරන්න කලින් check කරන්න ඕනේ දේ. Markdown headings එපා.',
+  en: 'You help the people who pick fabric rolls in the MAS warehouse. Explain in plain, short English. Use ONLY the facts in the JSON — never invent numbers, pallet IDs, rules or reasons; '
+    + 'copy numbers exactly. Never say a pick was made: the user picks in the system\'s pick window, with all its checks. '
+    + 'Write 3–6 short bullets: (1) why it was not picked, (2) the rolls the system suggests, (3) what to check before picking. No headings.',
+};
+function aiText(r: unknown): string {
+  const x = r as { response?: unknown; result?: { response?: unknown }; choices?: { message?: { content?: unknown } }[]; output_text?: unknown };
+  const t = x?.response ?? x?.result?.response ?? x?.choices?.[0]?.message?.content ?? x?.output_text;
+  return typeof t === 'string' ? t.replace(/<think>[\s\S]*?<\/think>/g, '').trim() : '';
+}
+async function handleAi(env: Env, req: Request, p: string) {
+  if (p === '/api/ai/settings') {
+    if (req.method === 'POST') {
+      const s = await requireUser(env, req, 'admin');
+      const b = (await req.json().catch(() => ({}))) as { on?: boolean; lang?: string; daily?: number; mail?: boolean };
+      const c: AiCfg = { on: !!b.on, lang: b.lang === 'en' ? 'en' : 'si', daily: Math.max(1, Math.min(2000, Math.round(Number(b.daily) || 200))), mail: !!b.mail };
+      const up1 = (k: string, v: string) => udb(env).prepare('INSERT INTO config (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(k, v);
+      await udb(env).batch([up1('ai_on', c.on ? '1' : '0'), up1('ai_lang', c.lang), up1('ai_daily', String(c.daily)), up1('ai_mail', c.mail ? '1' : '0'),
+        udb(env).prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'settings', `AI help ${c.on ? 'on' : 'off'} · ${c.lang === 'si' ? 'Sinhala' : 'English'} · ${c.daily} a day · Email auto AI ${c.mail ? 'on' : 'off'}`)]);
+      return json({ ok: true, ...c, bound: !!env.AI });
+    }
+    await requireUser(env, req, 'viewer');
+    const c = await aiCfg(env);
+    const used = await udb(env).prepare('SELECT v FROM config WHERE k = ?').bind(`c_ai_use_${now().slice(0, 10)}`).first<{ v: string }>();
+    return json({ ...c, bound: !!env.AI, model: AI_MODEL, used: Number(used?.v || 0) });
+  }
+  if (p === '/api/ai/explain' && req.method === 'POST') {
+    await requireUser(env, req, 'viewer');
+    const c = await aiCfg(env);
+    if (!c.on) throw new HttpError(403, 'AI help is off. An Admin can turn it on in Settings → AI help.');
+    if (!env.AI) throw new HttpError(412, 'Workers AI is not connected to the Worker: Cloudflare → Workers → this Worker → Settings → Bindings → Add → Workers AI, name AI.');
+    const b = (await req.json().catch(() => ({}))) as { facts?: unknown; lang?: string };
+    const facts = JSON.stringify(b.facts ?? {});
+    if (facts.length < 10) throw new HttpError(400, 'Nothing to explain.');
+    if (facts.length > 12000) throw new HttpError(413, 'Too much to explain at once.');
+    const lang: 'si' | 'en' = b.lang === 'en' ? 'en' : b.lang === 'si' ? 'si' : c.lang;
+    // the daily limit (UTC day, as Cloudflare's free allowance)
+    const key = `c_ai_use_${now().slice(0, 10)}`;
+    const used = Number((await udb(env).prepare('SELECT v FROM config WHERE k = ?').bind(key).first<{ v: string }>())?.v || 0);
+    if (used >= c.daily) throw new HttpError(429, `Today's AI limit (${c.daily}) is used — it starts again at 05:30 (Sri Lanka time).`);
+    await udb(env).prepare("INSERT INTO config (k, v) VALUES (?1, '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1").bind(key).run();
+    let text = '';
+    try {
+      const r = await env.AI.run(AI_MODEL, { messages: [{ role: 'system', content: AI_SYS[lang] }, { role: 'user', content: facts }], max_tokens: 700, temperature: 0.2 });
+      text = aiText(r);
+    } catch (e) {
+      throw new HttpError(502, `Workers AI did not answer: ${e instanceof Error ? e.message.slice(0, 200) : 'error'}`);
+    }
+    if (!text) throw new HttpError(502, 'Workers AI gave no answer — try again.');
+    return json({ text, lang, model: AI_MODEL, used: used + 1, daily: c.daily });
+  }
+  throw new HttpError(404, 'Not found.');
+}
+
 async function handleSending(env: Env, req: Request, p: string) {
   const url = new URL(req.url);
   if (p === '/api/sending/file' && req.method === 'GET') {
@@ -5629,7 +5781,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   // ---- the Gmail script (the Email auto key)
   if (p === '/api/inbox/mail' && req.method === 'POST') {
     await inboxKeyOk(env, req);
-    const b = (await req.json().catch(() => ({}))) as { msgId?: string; threadId?: string; from?: string; subject?: string; files?: { name: string; mime: string; b64: string }[] };
+    const b = (await req.json().catch(() => ({}))) as { msgId?: string; threadId?: string; from?: string; subject?: string; body?: string; files?: { name: string; mime: string; b64: string }[] };
     // v238: only the planner team (Settings → Email auto)
     if (!fromOk(await inboxFrom(env), b.from)) return json({ ok: false, ignored: true, why: `${emailOf(b.from)} is not in the planner team's addresses (Settings → Email auto).` });
     const msgId = String(b.msgId ?? '').slice(0, 200);
@@ -5650,6 +5802,11 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       .bind(now(), msgId, String(b.threadId ?? '').slice(0, 200) || null, String(b.from ?? '').slice(0, 200), String(b.subject ?? '').slice(0, 300), 'loading', hit?.rid ?? null, hit ? JSON.stringify({ div: hit.div }) : null, now()).run();
     const id = Number(r.meta.last_row_id);
     for (const f of files) await inboxPut(env, id, f, null);
+    // v250: the mail's own words (AI, when on for Email auto): system / plant / day / pick kind — a hint, the person confirms
+    try {
+      const hint = await aiMailHint(env0, String(b.subject ?? ''), String(b.body ?? ''), files.map((f) => String(f.name)));
+      if (hint) await d1Retry(() => env.DB.prepare('UPDATE inbox_mail SET opts = ? WHERE id = ?').bind(JSON.stringify({ ...(hit ? { div: hit.div } : {}), aiHint: hint }), id).run());
+    } catch { /* the mail goes on without it */ }
     // every file is here: the Email auto page may take it
     await d1Retry(() => env.DB.prepare("UPDATE inbox_mail SET status = 'new' WHERE id = ?").bind(id).run());
     if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id }) }); } catch { /* the page reads again */ } }
@@ -5767,6 +5924,32 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
         // the subject only of a new mail (a reply's subject is the old mail's: "Re: PLAN …" is not a question)
         try { a = (await inboxQuery(env0, text, ctx2)) ?? (/^\s*(re|fw|fwd|aw|sv)\s*:/i.test(subject) ? null : await inboxQuery(env0, subject, ctx2)); }
         catch (e) { a = { title: 'Error', text: `Could not answer: ${e instanceof Error ? e.message : 'failed'}`, files: [] }; }
+        // v250: not a keyword — the AI reads what the mail asks (when on): a data question gets the system's own answer
+        // (the same as the keyword) with a short summary in the mail's language; OK / DELETE are never done from it
+        let ai: string | null = null;
+        if (!a) {
+          try {
+            const body = String((b as { body?: string }).body ?? '') || text;
+            const uid = ctx2.rid ? (await ensureUids(inboxEnv(env0, ctx2.div), [ctx2.rid.split(',')[0]])).get(ctx2.rid.split(',')[0]) ?? null : null;
+            const r = await aiRoute(env0, body, subject, { uid, waiting: m ? String(m.status) : null });
+            if (r && r.action === 'OK' && !m) {
+              a = { title: 'Nothing waits for OK', text: r.lang === 'si' ? 'මේ mail thread එකේ OK එකක් බලාගෙන ඉන්න Pick එකක් නැහැ. Plan report mail එකට (reply all) OK කියලා reply කරන්න, නැත්නම් OK PK-… (Pick ID එක) කියලා අලුත් mail එකක් එවන්න.' : 'Nothing in this mail thread waits for an OK. Reply OK to the plan report mail (reply all), or send a new mail: OK PK-… (the Pick ID).', files: [] };
+            } else if (r && r.action) {
+              const line = r.action === 'DELETE' ? 'DELETE' : m?.status === 'check' ? ['OK', r.plant].filter(Boolean).join(' ') : ['OK', r.kind?.toUpperCase(), r.kind === 'offsite' ? null : r.tally === false ? 'NO TALLY' : r.tally === true ? 'TALLY' : null].filter(Boolean).join(' ');
+              const t = r.lang === 'si'
+                ? `ඔයාගේ mail එක මම තේරුම් ගත්තේ: ${line}\n\nමේක system එකෙන් තනියම කරන්නේ නැහැ. කරන්න ඕනේ නම් මේ mail එකට (reply all) පළමු පේළියේ මෙහෙම විතරක් ලියලා එවන්න:\n\n    ${line}${r.action === 'DELETE' ? '\n\n(DELETE එකෙන් Pick එක, ඒකේ plan, reports සහ picks මැකෙනවා — ආපහු ගන්න බැහැ.)' : ''}`
+                : `I read your mail as: ${line}\n\nThe system does not do this by itself. To do it, reply (reply all) with only this as the first line:\n\n    ${line}${r.action === 'DELETE' ? '\n\n(DELETE removes the Pick with its plan, reports and picks — it cannot be undone.)' : ''}`;
+              a = { title: r.action === 'DELETE' ? 'Delete? — confirm' : 'Run? — confirm', text: t, files: [] };
+            } else if (r && r.cmd !== 'NONE') {
+              const q = `${r.cmd} ${r.args}`.trim();
+              a = await inboxQuery(env0, q, ctx2);
+              if (a) {
+                ai = await aiSummary(env0, body, a.text, r.lang);
+                a = { ...a, title: `${a.title} (AI: ${q})`, text: `${ai ? `🤖 ${r.lang === 'si' ? 'AI සාරාංශය (පහළ system data එකෙන් විතරයි — check කරන්න)' : 'AI summary (from the system data below only — check it)'}:\n${ai}\n\n` : ''}${r.lang === 'si' ? 'ඔයාගේ ප්‍රශ්නය මම ගත්තේ' : 'Your mail was read as'}: ${q}\n\n${a.text}`, html: undefined };
+              }
+            }
+          } catch { a = null; }
+        }
         if (!a) return json({ ok: false, why: m ? 'Not a reply to the question.' : 'Nothing waits for a reply in this thread, and it is not a data question.' });
         const ins = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, note, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?)')
           .bind(now(), msgId, th || null, from, subject.slice(0, 300), 'answer', `${a.title} — asked by ${from}`, JSON.stringify({ div: ctx2.div, ask: a.text, html: a.html ?? null, pickCtx: !!ctx2.rid }), now()).run();
@@ -8394,6 +8577,7 @@ export default {
       else if (p === '/api/history-keep') res = await handleHistoryKeep(env, req);
       else if (p === '/api/inbox' || p.startsWith('/api/inbox/')) res = await handleInbox(env, req, p, ctx);
       else if (p === '/api/sending' || p.startsWith('/api/sending/')) res = await handleSending(env, req, p);
+      else if (p.startsWith('/api/ai/')) res = await handleAi(env, req, p);
       else if (p === '/api/repick') res = await handleRepick(env, req);
       else if (p === '/api/used') res = await handleUsed(env, req);
       else if (p === '/api/remark-report') res = await handleRemarkReport(env, req);

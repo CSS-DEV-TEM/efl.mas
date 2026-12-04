@@ -125,6 +125,16 @@ function Inner() {
             const hit = info?.plants[0] ? plants[d]?.find((p) => sq(p.code) === sq(info.plants[0]) || (p.name && sq(p.name) === sq(info.plants[0]))) : null;
             if (hit) { found = { div: d, plant: hit.code.toUpperCase() }; break; }
           }
+          // v250: the plan's plant is not known (or no plan): what the AI read in the mail's text — still asked, the person confirms
+          const hint = o.aiHint ?? null;
+          let byAi = false;
+          if (hint && !found.plant) {
+            const hd = hint.div && plants[hint.div] ? hint.div : null;
+            if (plan && hint.plant) { const d2 = hd ?? (['active', 'kreeda'] as Div2[]).find((d) => plants[d]?.some((p) => p.code.toUpperCase() === hint.plant)) ?? null; if (d2 && plants[d2]?.some((p) => p.code.toUpperCase() === hint.plant)) { found = { div: d2, plant: hint.plant }; byAi = true; } }
+            else if (!plan && hd) { found = { div: hd, plant: null }; byAi = true; }
+          }
+          const aiSays = hint ? [hint.div ? SYS(hint.div) : '', hint.plant ?? '', hint.day ? dmy(hint.day) : '', hint.kind ? hint.kind.toUpperCase() : '', hint.tally === false ? 'NO TALLY' : hint.tally ? 'TALLY' : ''].filter(Boolean).join(' · ') : '';
+          const aiDiff = !!(hint && plan && ((hint.plant && found.plant && hint.plant !== found.plant) || (hint.day && info?.day && hint.day !== info.day)));
           const reps = jobs.filter((j) => j.kind !== 'plan').map((j) => (j.kind === 'pick' ? PICK_SRCS.find((p) => p.src === j.pickSrc)?.title ?? j.pickSrc : j.kind.toUpperCase()));
           const ex = (d: Div2) => plants[d]?.find((p) => p.code.toUpperCase() !== found.plant)?.code ?? plants[d]?.[0]?.code ?? 'PLANT';
           const ask = [
@@ -135,17 +145,18 @@ function Inner() {
             reps.length ? `  Reports: ${reps.join(', ')}` : '',
             used.length ? `  Picked pallets (Packing List / manual pick): ${used.map((u) => u.file).join(', ')}` : '',
             ``,
-            plan ? (found.plant ? `The system found: ${SYS(found.div)} · ${found.plant} · ${dmy(info!.day)}` : `The plan’s plant “${info!.plants[0] ?? '—'}” is not a plant of ${plants.kreeda ? 'either system' : 'MAS Active'} — reply with the system and the plant.`) : `Only picked pallets: which system?`,
+            aiSays ? `🤖 AI read the mail's text: ${aiSays}${hint?.note ? ` — ${hint.note}` : ''}${aiDiff ? '  ⚠ not the same as the plan file — check' : ''}` : '',
+            plan ? (found.plant ? `The system found: ${SYS(found.div)} · ${found.plant} · ${dmy(info!.day)}${byAi ? ' (plant from the mail text — check)' : ''}` : `The plan’s plant “${info!.plants[0] ?? '—'}” is not a plant of ${plants.kreeda ? 'either system' : 'MAS Active'} — reply with the system and the plant.`) : `Only picked pallets: which system?`,
             ``,
             ...(['active', 'kreeda'] as Div2[]).filter((d) => plants[d]).map((d) => `Plants in ${SYS(d)}: ${plants[d]!.map(plantTxt).join(', ') || '(none yet)'}`),
             ``,
             `Reply:`,
             plan
               ? (found.plant ? `  OK  → ${SYS(found.div)} · ${found.plant}` : '')
-              : `  OK  → MAS Active`,
+              : `  OK  → ${SYS(found.div)}`,
             plan ? `  ACTIVE <plant>  → e.g. ACTIVE ${ex('active')}` : `  ACTIVE  → MAS Active`,
             plants.kreeda ? (plan ? `  KREEDA <plant>  → e.g. KREEDA ${ex('kreeda')}` : `  KREEDA  → MAS Kreeda`) : '',
-            plan ? `You can add NORMAL or OFFSITE, and TALLY or NO TALLY, now too (asked again before the Pick runs).` : '',
+            plan ? `You can add NORMAL or OFFSITE, and TALLY or NO TALLY, now too (asked again before the Pick runs).${hint?.kind || hint?.tally === false ? ` The mail says ${[hint.kind?.toUpperCase(), hint.tally === false ? 'NO TALLY' : ''].filter(Boolean).join(' ')} — add it to your reply to use it.` : ''}` : '',
             `To stop, do not reply (or reply DELETE after the Pick is made).`,
           ].filter((x, i, a) => x !== '' || (a[i - 1] !== '' && i > 0)).join('\n');
           const no: InboxOpts = { ...o, stage: 'check', detected: found, div: found.div, plant: found.plant, day: info?.day ?? null, plants, usedOnly: !plan, ask, err: null };
