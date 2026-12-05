@@ -213,7 +213,7 @@ const BASE_SCHEMA = [
   'CREATE INDEX IF NOT EXISTS pallet_used_pallet ON pallet_used(pallet)',
   'CREATE INDEX IF NOT EXISTS pallet_used_batch ON pallet_used(batch)',
   'CREATE TABLE IF NOT EXISTS api_key (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created_by TEXT, created_at TEXT, last_used_at TEXT, uses INTEGER DEFAULT 0, revoked_at TEXT)',
-  'CREATE TABLE IF NOT EXISTS picks (id INTEGER PRIMARY KEY AUTOINCREMENT, req_id INTEGER NOT NULL, day TEXT, week TEXT, line TEXT, so TEXT, li TEXT, item TEXT, pallet TEXT NOT NULL, qty REAL NOT NULL, roll_qty REAL, partial INTEGER DEFAULT 0, shade TEXT, lot TEXT, insp_lot TEXT, batch TEXT, note TEXT, by_user TEXT, at TEXT, cancelled_at TEXT, cancelled_by TEXT, korber TEXT, tn TEXT)',
+  'CREATE TABLE IF NOT EXISTS picks (id INTEGER PRIMARY KEY AUTOINCREMENT, req_id INTEGER NOT NULL, day TEXT, week TEXT, line TEXT, so TEXT, li TEXT, item TEXT, pallet TEXT NOT NULL, qty REAL NOT NULL, roll_qty REAL, partial INTEGER DEFAULT 0, shade TEXT, lot TEXT, insp_lot TEXT, batch TEXT, note TEXT, by_user TEXT, at TEXT, cancelled_at TEXT, cancelled_by TEXT, korber TEXT, tn TEXT, hand INTEGER)',
   `CREATE TABLE IF NOT EXISTS plan ( key TEXT NOT NULL, so TEXT NOT NULL, li TEXT NOT NULL, item TEXT NOT NULL, date TEXT, qty REAL NOT NULL DEFAULT 0, plant TEXT, remarks TEXT, row_no INTEGER NOT NULL , week TEXT, src_user TEXT, src_at TEXT, owner TEXT, plan_type TEXT DEFAULT 'week', follow_of TEXT, plan_date TEXT)`,
   'CREATE TABLE IF NOT EXISTS plan_day (day TEXT PRIMARY KEY, created_by TEXT, created_at TEXT)',
   'CREATE TABLE IF NOT EXISTS plant_info (code TEXT PRIMARY KEY, name TEXT, responsible TEXT, target TEXT, sort INTEGER DEFAULT 0)',
@@ -295,7 +295,7 @@ const BASE_SCHEMA = [
 ];
 /** per system (each has its own database) */
 const schemaDone = new Set<string>();
-const SCHEMA_V = '50';
+const SCHEMA_V = '51';
 async function ensureSchema(env: Env) {
   const dk = env.DIV || 'active';
   if (schemaDone.has(dk) || !env.DB) return;
@@ -585,6 +585,8 @@ async function ensureSchema(env: Env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`),
   ]);
+  // schema 51 (v254): a Korber roll chosen by hand (a Swatch Cutting Roll on the Packing List)
+  try { await env.DB.prepare('ALTER TABLE picks ADD COLUMN hand INTEGER').run(); } catch { /* already there */ }
   // schema 50 (v252): Pick learning — every manual pick with the rolls the pick window offered (to learn how people choose)
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS learn_event (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, week TEXT, line TEXT, kind TEXT, fv INTEGER, left_qty REAL, chosen TEXT, cands TEXT)').run();
   // schema 49 (v248): Sending Confirmation — the mail confirming what goes to a plant on a day, kept with its files
@@ -770,7 +772,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 167; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 168; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -3839,6 +3841,7 @@ async function handlePick(env: Env, req: Request, p: string) {
       ? await kenv.DB.prepare("SELECT descr FROM stock WHERE src = 'zmmbe' AND key = ?").bind(lkey0).all<Row>()
       : await kenv.DB.prepare("SELECT descr FROM stock WHERE src = 'zmmbe' AND material = ? LIMIT 50").bind(item).all<Row>()).results));
     const ppm = await palletPicksMany(env, rows.map((r) => r.pallet), kenv);
+    const handW = trimK ? new Map<string, string>() : await handWhy(kenv, rows.map((r) => String(r.pallet ?? '')));
     for (const r of rows) {
       const pp = ppm.get(String(r.pallet ?? '')) ?? emptyHist();
       const base = pp.base ?? Number(r.qty);
@@ -3848,6 +3851,7 @@ async function handlePick(env: Env, req: Request, p: string) {
       r.available = wms || rej.has(up(r.pallet)) ? 0 : Math.max(0, r3(base - pp.before));
       if (wms) r.blocked = `Korber Pick Id ${r.pick_id}`;
       { const lw = gate.locWhy(r); if (lw && !r.blocked) { r.blocked = lw; r.available = 0; } }
+      if (!trimK && !r.blocked) { const hw = handW.get(up(r.pallet)); if (hw) { r.blocked = hw; r.available = 0; } }
       if (rej.has(up(r.pallet))) r.blocked = `Rejected: ${rej.get(up(r.pallet))}`;
       if (!r.blocked && !trimK) { const why = await gate.check(String(r.pallet), null, false); if (why) { r.blocked = why; r.available = 0; } }
       r.picks = pp.picks;
@@ -3970,6 +3974,9 @@ async function handlePick(env: Env, req: Request, p: string) {
       const kp = await senv.DB.prepare('SELECT pick_id, location, wh FROM korber WHERE pallet = ?').bind(up(r.pallet)).first<Row>();
       if (kp && String(kp.pick_id ?? '0') !== '0' && String(kp.pick_id ?? '') !== '') throw new HttpError(409, `Pallet ${r.pallet} is on Korber Pick Id ${kp.pick_id} — only rolls with Pick Id 0 can be picked.`);
       { const lw = gate.locWhy(kp); if (lw) throw new HttpError(409, `Pallet ${r.pallet} cannot be picked — ${lw}.`); }
+      // v254: a roll chosen by hand — never Block / QI, never in StorageBin FIXED
+      const hand = !byPallet.has(r.pallet) && !byPallet.has(up(r.pallet)) && !x.smart;
+      if (hand && !r.trim && !cand.trim) { const hw = (await handWhy(senv, [r.pallet])).get(up(r.pallet)); if (hw) throw new HttpError(409, `Pallet ${r.pallet} cannot be picked — ${hw}.`); }
       { const bc = (r as Candidate & { barcode?: string | null }).barcode ?? null; const why = r.trim || cand.trim ? null : await gate.check(r.pallet, bc, !!bc && !nb && !x.manual && !r.zroll);
         if (why) throw new HttpError(409, `Pallet ${r.pallet} cannot be picked — ${why}.`); }
       const rj = await env.DB.prepare('SELECT reason, by_user, day FROM pick_reject WHERE pallet = ? ORDER BY id DESC LIMIT 1').bind(up(r.pallet)).first<Row>();
@@ -3986,7 +3993,7 @@ async function handlePick(env: Env, req: Request, p: string) {
         partial: q < left - 1e-6 || r.picked_before > 0 || inThis > 0 || r3(inThis + q) < Number(r.base_qty) - 1e-6 ? 1 : 0, shade: (await zrollShades(senv, [r.pallet])).get(up(r.pallet)) || r.shade || (await zcomentShade(senv, { pallet: r.pallet, item: r.item, lot: r.lot, supplier_hu: r.supplier_hu }, r.insp_lots)) || (await zcomentShade(env, { pallet: r.pallet, item: r.item, lot: r.lot, supplier_hu: r.supplier_hu }, r.insp_lots)), lot: r.lot, insp_lot: r.insp_lots.join(','), batch: r.batches.join(','),
         tn: r.tn ? JSON.stringify(r.tn) : null,
         note: [r.tn ? `TRANSFER NOTE — Transfer Request Number ${r.tn.tn}` : '', x.smart ? `Smart suggestion (auto) — Pick all matched by ${s.u}` : '', nb ? '' : x.manual?.free ? (x.smart ? 'Item roll of the line\'s ZMMBE batch (no ZINSR lot)' : `Manual pallet for a shortage — added by ${s.u}`) : x.manual ? `Manual pick for roll ${x.manual.roll_no || '?'}${x.manual.barcode ? ' (barcode ' + x.manual.barcode + ')' : ''}` : '', r.warnings.length ? `${nb && !r.needsConfirm ? '' : 'Confirmed: '}${r.warnings.join('; ')}` : ''].filter(Boolean).join(' · ') || null,
-        by_user: s.u, at, korber: r.raw });
+        by_user: s.u, at, korber: r.raw, hand: hand ? 1 : 0 });
     }
     // rolls whose ZROLLMGT Available is shared by their batch: together never more than the batch's Available
     for (const r of cand.rolls) {
@@ -4285,7 +4292,7 @@ async function handlePick(env: Env, req: Request, p: string) {
         await env.DB.batch([
           env.DB.prepare(`INSERT INTO pick_req (id, day, seq, pick_no, week, line, so, li, item, plant, need, qty, rolls, by_user, at, match, kind, closed, short, auto) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
             .bind(reqId, day, seq, txt(b.pickNo), b.week, lineId, line.so, line.li, line.item, line.plant ?? null, cand.need, total, picks.length, s.u, at, match, kind, closed, short, b.auto ? 1 : 0),
-          ...jsonInsert(env, 'picks', ['req_id', 'day', 'week', 'line', 'so', 'li', 'item', 'pallet', 'qty', 'roll_qty', 'partial', 'shade', 'lot', 'insp_lot', 'batch', 'note', 'by_user', 'at', 'korber', 'tn'], picks.map((p0) => ({ ...p0, tn: p0.tn ?? null })), 100),
+          ...jsonInsert(env, 'picks', ['req_id', 'day', 'week', 'line', 'so', 'li', 'item', 'pallet', 'qty', 'roll_qty', 'partial', 'shade', 'lot', 'insp_lot', 'batch', 'note', 'by_user', 'at', 'korber', 'tn', 'hand'], picks.map((p0) => ({ ...p0, tn: p0.tn ?? null, hand: (p0 as { hand?: number }).hand ?? 0 })), 100),
           // two picks saved at the same moment: the later one is taken back (below), so a pallet is never picked twice
           env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(at, s.u, 'pick',
             `${kind === 'offsite' ? 'Offsite' : 'Normal'} pick ${ordinal(seq)} ${day}: ${line.so} / ${line.li} / ${line.item} — ${picks.length} roll(s), ${total}${short ? ` (closed ${short} short)` : ''}${b.pickNo ? ' · pick no ' + b.pickNo : ''}`),
@@ -4460,7 +4467,8 @@ async function handlePick(env: Env, req: Request, p: string) {
     const shade = await zcomentShade(senv, { pallet, item: k.item, lot: k.lot, supplier_hu: k.supplier_hu }, String(rj.insp_lot ?? '').split(','));
     const row = { req_id: rj.req_id, day: colomboDay(), week: rj.week, line: rj.line, so: rj.so, li: rj.li, item: rj.item, pallet, qty: q, roll_qty: pp.full ?? base,
       partial: q < avail - 1e-6 || pp.before > 0 ? 1 : 0, shade, lot: k.lot, insp_lot: rj.insp_lot, batch: rj.batch,
-      note: `Replacement for rejected ${rj.pallet} (${rj.reason}) — assigned by ${s.u}`, by_user: s.u, at, korber: k.raw };
+      note: `Replacement for rejected ${rj.pallet} (${rj.reason}) — assigned by ${s.u}`, by_user: s.u, at, korber: k.raw, hand: 1 };
+    { const hw = (await handWhy(senv, [pallet])).get(up(pallet)); if (hw) throw new HttpError(409, `Pallet ${pallet} cannot be picked — ${hw}.`); }
     await env.DB.batch([
       ...jsonInsert(env, 'picks', Object.keys(row), [row as Row]),
       env.DB.prepare('UPDATE pick_req SET qty = (SELECT COALESCE(SUM(qty), 0) FROM picks WHERE req_id = ?1), rolls = (SELECT COUNT(*) FROM picks WHERE req_id = ?1) WHERE id = ?1').bind(rj.req_id),
@@ -6845,6 +6853,37 @@ function binRule(st: Settings) {
   const why = (b: unknown) => (mode === 'only' ? `ZROLLMGT StorageBin ${b || '–'} — must be ${only}` : `ZROLLMGT StorageBin ${b || '–'} — not picked from (${ex.join(', ')})`);
   return { mode, only, ex, ok, label, why };
 }
+/**
+ * v254: a Korber roll chosen by hand (No Barcode / Manual / + Manual pallet / a replacement) is never a Block or QI roll and
+ * never in StorageBin FIXED — whatever the bin rule and the ZROLLMGT check in Settings. Its ZROLLMGT rows (by barcode, else the
+ * same roll number) decide; a roll ZROLLMGT does not have is left to the usual checks. Returns why each pallet cannot be chosen.
+ */
+const HAND_BAD_STATUS = /^(BL|BLK|BLOCK|BLOCKED|QI|Q|QM|QUAL|QUALITY|INSP|INSPECTION)/;
+async function handWhy(env: Env, pallets: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const ps = Array.from(new Set(pallets.map(up).filter(Boolean)));
+  if (!ps.length) return out;
+  let zr: Row[] = [];
+  try {
+    zr = (await env.DB.prepare('SELECT barcode, bin, status, pcore FROM zroll WHERE barcode IN (SELECT value FROM json_each(?1)) OR pcore IN (SELECT value FROM json_each(?2))')
+      .bind(JSON.stringify(ps), JSON.stringify(Array.from(new Set(ps.map(palletCore).filter(Boolean))))).all<Row>()).results;
+  } catch { return out; }
+  const sq = (v: unknown) => up(v).replace(/[^A-Z0-9]/g, '');
+  const rowWhy = (z: Row) => {
+    const st = sq(z.status);
+    if (st && HAND_BAD_STATUS.test(st)) return `ZROLLMGT Status ${z.status} (Block / QI)`;
+    if (sq(z.bin) === 'FIXED') return 'ZROLLMGT StorageBin FIXED';
+    return null;
+  };
+  for (const p of ps) {
+    const own = zr.filter((z) => up(z.barcode) === p);
+    const rows = own.length ? own : zr.filter((z) => z.pcore && z.pcore === palletCore(p));
+    if (!rows.length || rows.some((z) => !rowWhy(z))) continue;
+    out.set(p, `chosen by hand: ${Array.from(new Set(rows.map(rowWhy))).join(' · ')} — a roll chosen by hand cannot be Block / QI or in FIXED`);
+  }
+  return out;
+}
+
 async function makeGate(env: Env) {
   const st = await getSettings(env);
   const rule = binRule(st);
@@ -7764,6 +7803,12 @@ async function pickCandidates(env: Env, week: string, key: string, date: string,
   }
   // batch need = its share of the line's pick QTY (taken lot by lot above, already less this line's earlier picks)
   const batchNeed = [...byBatch.values()].map((b) => ({ ...b, need: Math.max(0, b.ur) }));
+  // v254: the Korber rolls offered to choose by hand — a Block / QI roll or one in StorageBin FIXED is shown, not choosable
+  if (!trims) {
+    const offered = [...manual.flatMap((m) => ((m as { suggest?: Row[] }).suggest || [])), ...nobarcode.flatMap((m) => ((m as { options?: Row[] }).options || []))] as Row[];
+    const hw = await handWhy(env, offered.map((o) => String(o.pallet ?? '')));
+    for (const o of offered) { const w = hw.get(up(o.pallet)); if (w && !o.blocked) o.blocked = w; }
+  }
   return { trim: trims ? true : undefined, ...(trRows.length ? { tn: tnInfo, tnUr, urNormal: r3(Math.max(0, urTotal - tnUr)) } : {}), line: { ...line, key, week, date }, need, planQty, sent: sentQ, ur: urTotal, picked: r3(pickedLine), stock, lots: lotInfo, rolls: list, manual, nobarcode, matchedAvail, nbAvail, shortfall, batchNeed, steps, blocked, gate: { on: gate.on, bin: gate.bin, loaded: gate.loaded } };
 }
 

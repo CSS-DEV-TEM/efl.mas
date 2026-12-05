@@ -2710,3 +2710,4 @@ table.tbl td, table.mini td { border-color: var(--line); }
 .lr-uh { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
 table.mini.lr-w td { white-space: normal; }
 .lr-w td.ok { color: #166534; } .lr-w td.bad { color: #991b1b; }
+table.mini tr.hand td { background: #dcfce7; } .hand-pill { background: #16a34a; color: #fff; font-size: 10px; }
