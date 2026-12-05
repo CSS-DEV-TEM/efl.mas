@@ -767,7 +767,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 164; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 165; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5639,10 +5639,10 @@ const AI_SYS: Record<'si' | 'en', string> = {
   si: 'ඔබ MAS warehouse එකේ fabric roll pick කරන අයට උදව් කරන සහායකයෙක්. සරල සිංහලෙන් (සිංහල අකුරින්) පැහැදිලි කරන්න. SO, LI, Material, ZMMBE, ZINSR, ZCOMENT, ZROLLMGT, Korber, pallet, roll, lot, batch, shade, UR, QTY වගේ වචන ඉංග්‍රීසියෙන්ම තියන්න. '
     + 'දීලා තියෙන JSON එකේ තියෙන දේවල් විතරක් පාවිච්චි කරන්න — අලුතින් ගණන්, pallet අංක, rules හෝ හේතු හදන්න එපා. ගණන් JSON එකේ තියෙන විදිහටම ලියන්න. '
     + 'Pick එක කළා කියලා කවදාවත් කියන්න එපා: pick කරන්නේ user, system එකේ pick window එකෙන්, checks සියල්ලම එක්ක. '
-    + 'කෙටි bullet 3–6ක් ලියන්න: (1) pick නොවුණේ ඇයි, (2) system එක යෝජනා කරන rolls, (3) pick කරන්න කලින් check කරන්න ඕනේ දේ. Markdown headings එපා.',
+    + 'කෙටි bullet 3–6ක් ලියන්න: (1) pick නොවුණේ ඇයි, (2) කලින් යවලා තියෙනවද — earlier_picks_of_this_so_li_item / already_sent_zmmbe_plant_locations තියෙනවා නම් Pick ID, දිනය සහ QTY එක්ක කියන්න (Sending Confirmation එකක් තියෙනවා නම් ඒකත්), (3) system එක යෝජනා කරන rolls, (4) pick කරන්න කලින් check කරන්න ඕනේ දේ. Markdown headings එපා.',
   en: 'You help the people who pick fabric rolls in the MAS warehouse. Explain in plain, short English. Use ONLY the facts in the JSON — never invent numbers, pallet IDs, rules or reasons; '
     + 'copy numbers exactly. Never say a pick was made: the user picks in the system\'s pick window, with all its checks. '
-    + 'Write 3–6 short bullets: (1) why it was not picked, (2) the rolls the system suggests, (3) what to check before picking. No headings.',
+    + 'Write 3–6 short bullets: (1) why it was not picked, (2) whether it was sent before — if earlier_picks_of_this_so_li_item or already_sent_zmmbe_plant_locations are given, name the Pick IDs, dates and QTY (and a Sending Confirmation if any), (3) the rolls the system suggests, (4) what to check before picking. No headings.',
 };
 function aiText(r: unknown): string {
   const x = r as { response?: unknown; result?: { response?: unknown }; choices?: { message?: { content?: unknown } }[]; output_text?: unknown };
@@ -5691,6 +5691,41 @@ async function handleAi(env: Env, req: Request, p: string) {
     return json({ text, lang, model: AI_MODEL, used: used + 1, daily: c.daily });
   }
   throw new HttpError(404, 'Not found.');
+}
+
+/**
+ * v251: an SO line's earlier Picks — the plans of the same SO / LI / Item in other Picks of this system, what was picked
+ * for them (and when), and a Sending Confirmation saved for that plant and day. Read only: Pick & Dispatch → Manual pick
+ * suggestions shows it ("sent before") and the AI help gets it as facts.
+ */
+async function handleSoHistory(env: Env, req: Request) {
+  await requireUser(env, req, 'viewer');
+  const u = new URL(req.url);
+  const so = normId(u.searchParams.get('so') ?? ''), li = normId(u.searchParams.get('li') ?? '') || null, item = normId(u.searchParams.get('item') ?? '') || null;
+  const except = u.searchParams.get('except') || '';
+  if (!so) throw new HttpError(400, 'Which SO?');
+  const plan = (await env.DB.prepare('SELECT week, date, plant, li, item, ROUND(SUM(qty), 3) qty FROM plan WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND (?3 IS NULL OR item = ?3) AND week <> ?4 GROUP BY week, li, item ORDER BY date DESC, week DESC LIMIT 30')
+    .bind(so, li, item, except).all<Row>()).results;
+  const pk = (await env.DB.prepare('SELECT week, li, item, ROUND(SUM(qty), 3) q, COUNT(*) n, MAX(at) last, GROUP_CONCAT(DISTINCT pallet) pallets FROM picks WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND (?3 IS NULL OR item = ?3) AND cancelled_at IS NULL AND COALESCE(week, \'\') <> ?4 GROUP BY week, li, item')
+    .bind(so, li, item, except).all<Row>()).results;
+  const pmap = new Map(pk.map((x) => [`${x.week}|${x.li}|${x.item}`, x]));
+  const weeks = Array.from(new Set([...plan.map((x) => String(x.week)), ...pk.map((x) => String(x.week ?? ''))].filter(Boolean)));
+  const uids = await ensureUids(env, weeks);
+  let sends: Row[] = [];
+  try {
+    const keys = Array.from(new Set(plan.map((x) => `${String(x.plant ?? '').toUpperCase()}|${x.date}`)));
+    if (keys.length) sends = (await env.DB.prepare("SELECT id, plant, day, title, at FROM send_conf WHERE (UPPER(plant) || '|' || day) IN (SELECT value FROM json_each(?1)) ORDER BY id DESC LIMIT 30").bind(JSON.stringify(keys)).all<Row>()).results;
+  } catch { /* before schema 49 */ }
+  const rows = plan.map((x) => {
+    const p = pmap.get(`${x.week}|${x.li}|${x.item}`); pmap.delete(`${x.week}|${x.li}|${x.item}`);
+    const sc = sends.filter((y) => String(y.plant).toUpperCase() === String(x.plant ?? '').toUpperCase() && y.day === x.date);
+    return { pick_id: uids.get(String(x.week)) ?? '', week: x.week, date: x.date, plant: x.plant, li: x.li, item: x.item, plan_qty: Number(x.qty) || 0, picked: p ? Number(p.q) : 0, rolls: p ? Number(p.n) : 0, last: p?.last ?? null,
+      pallets: p?.pallets ? String(p.pallets).split(',').slice(0, 8) : [], sending: sc.map((y) => ({ id: y.id, title: y.title, at: y.at })) };
+  });
+  // picks of a Pick with no plan line of it (a plan replaced later)
+  for (const p of pmap.values()) rows.push({ pick_id: uids.get(String(p.week)) ?? '', week: p.week, date: String(p.week ?? '').slice(0, 10), plant: null, li: p.li, item: p.item, plan_qty: 0, picked: Number(p.q), rolls: Number(p.n), last: p.last ?? null, pallets: p.pallets ? String(p.pallets).split(',').slice(0, 8) : [], sending: [] });
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  return json({ so, li, item, rows, picked: r3(rows.reduce((t, x) => t + x.picked, 0)), rolls: rows.reduce((t, x) => t + x.rolls, 0) });
 }
 
 async function handleSending(env: Env, req: Request, p: string) {
@@ -8578,6 +8613,7 @@ export default {
       else if (p === '/api/inbox' || p.startsWith('/api/inbox/')) res = await handleInbox(env, req, p, ctx);
       else if (p === '/api/sending' || p.startsWith('/api/sending/')) res = await handleSending(env, req, p);
       else if (p.startsWith('/api/ai/')) res = await handleAi(env, req, p);
+      else if (p === '/api/so-history') res = await handleSoHistory(env, req);
       else if (p === '/api/repick') res = await handleRepick(env, req);
       else if (p === '/api/used') res = await handleUsed(env, req);
       else if (p === '/api/remark-report') res = await handleRemarkReport(env, req);

@@ -2690,3 +2690,10 @@ table.tbl td, table.mini td { border-color: var(--line); }
 .ai-mail { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 8px 0; }
 .ai-mail ul { margin: 6px 0 0; padding-left: 20px; }
 .ai-mail li { margin: 3px 0; }
+/* v251: sent before */
+.ms-hist { margin-top: 8px; padding: 6px 10px; border-radius: 10px; border: 1px dashed var(--line); }
+.ms-hist.none { color: var(--ink-2); }
+.ms-hist ul { margin: 4px 0 0; padding-left: 18px; }
+.ms-hist li { margin: 2px 0; overflow-wrap: anywhere; }
+.ms-send { color: #9a3412; }
+.ms-sb { color: #9a3412; font-weight: 600; }
