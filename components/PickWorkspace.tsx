@@ -17,6 +17,7 @@ import { action } from '@/lib/smart';
 import { downloadLatest } from '@/lib/files';
 import { smartBest, smartSuggest, type Suggestion } from '@/lib/rollSuggest';
 import ManualSuggest from './ManualSuggest';
+import { featuresOf, FV as LEARN_FV } from '@/lib/learn';
 import { startTask } from '@/lib/progress';
 import {
   PICK_SRCS, type PLIssue, type NotPicked, notPickedWhy, korberWorkbook, ordinal, packingListWorkbook, saveWorkbook, workbookBytes, uploadPickFile, korberCheckText, docText,
@@ -1305,6 +1306,11 @@ export function PickModal({ week, line, onClose, onDone }: { week: string; line:
         rolls: Object.entries(sel).map(([pallet, x]) => ({ pallet, qty: Number(x.qty), confirmed: checkedOk, ...(x.manual ? { manual: { ...x.manual, options: undefined, suggest: undefined } } : {}), ...(x.nb ? { nobarcode: true } : {}) })),
         ...(lotOk ? { lotConfirmed: true } : {}),
       } });
+      // v252: Pick learning — what this window offered and what was chosen (after the pick; never changes it)
+      try {
+        const cands = featuresOf(c);
+        if (cands.length >= 2) void api('/api/learn/event', { method: 'POST', body: { week, key: line.key, kind, fv: LEARN_FV, left: r3(c.need - c.picked), chosen: Object.keys(sel), cands } }).catch(() => {});
+      } catch { /* learning is never in the way */ }
       const mv = r.moved || [];
       const mvT = mv.length ? ` · batch lot of ${line.so} / ${line.li} full: ${mv.map((x) => `${fmt(x.qty, 2)} of ${x.pallet} picked for ${x.so} / ${x.li}`).join('; ')}` : '';
       onDone(r.rolls ? `${kind === 'offsite' ? 'Offsite' : 'Normal'} ${r.label} pick of ${r.day}: ${r.rolls} roll${r.rolls === 1 ? '' : 's'}, ${fmt(r.qty, 2)} — ${line.so} / ${line.li}${mvT}${r.movedErr ? ` · not moved: ${r.movedErr}` : ''}`

@@ -13,13 +13,14 @@ import { fmt } from '@/lib/calc';
 import type { Line } from '@/lib/calc';
 import { notPickedWhy, type Candidates } from '@/lib/pick';
 import { smartSuggest } from '@/lib/rollSuggest';
+import { featuresOf, lotFullOf, rank, type LModel } from '@/lib/learn';
 
 type LineP = Line & { picked?: number };
 type Plan = (c: Candidates) => { sel: Record<string, { qty: string }> };
 type Sug = { kind: 'auto' | 'shared' | 'check' | 'smart' | 'nobarcode' | 'manual' | 'blocked' | 'free'; pallet?: string; qty?: number; note: string };
 type Hist = { pick_id: string; week: string; date: string | null; plant: string | null; li: string; item: string; plan_qty: number; picked: number; rolls: number; last: string | null; pallets: string[]; sending: { id: number; title: string | null; at: string }[] };
 type HistR = { rows: Hist[]; picked: number; rolls: number };
-type Res = { c: Candidates | null; err: string; left: number; autoQty: number; reason: string; detail: string; sugs: Sug[]; hist?: HistR | null };
+type Res = { c: Candidates | null; err: string; left: number; autoQty: number; reason: string; detail: string; sugs: Sug[]; hist?: HistR | null; learned?: { p: string; t: string; prob: number | null; sap: number; exact: boolean }[] };
 type AiState = { on: boolean; bound: boolean; lang: 'si' | 'en' };
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -50,7 +51,8 @@ function suggestions(c: Candidates, plan: Plan): { sugs: Sug[]; autoQty: number 
   const a = Object.entries(plan(c).sel).map(([pallet, x]) => ({ pallet, qty: r3(Number(x.qty) || 0) })).filter((x) => x.qty > 1e-9);
   const autoQty = r3(a.reduce((t, x) => t + x.qty, 0));
   if (a.length) sugs.push({ kind: 'auto', qty: autoQty, note: `${a.length} matched roll${a.length === 1 ? '' : 's'} — Pick all matched takes them` });
-  const avail = c.rolls.filter((r) => r.available > 1e-9);
+  // v252: only rolls the pick window lets you tick (a lot that gives this line nothing more is left out)
+  const avail = c.rolls.filter((r) => r.available > 1e-9 && !lotFullOf(c, r));
   // shared-lot rolls: the suggested ones (their Actual Qty adds up to this line's lot QTY), or all of them when none is suggested
   const pooled = avail.filter((x) => x.pool);
   const anySug = pooled.some((x) => x.suggested);
@@ -91,6 +93,9 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
   const [ai, setAi] = useState<AiState | null>(null);
   const [lang, setLang] = useState<'si' | 'en'>('si');
   const [aiText, setAiText] = useState<Record<number, { busy?: boolean; text?: string; err?: string }>>({});
+  // v252: the model learnt from people's manual picks (Settings → Pick learning)
+  const [lm, setLm] = useState<LModel | null>(null);
+  useEffect(() => { api<{ model: LModel | null }>('/api/learn/model').then((r) => setLm(r.model)).catch(() => setLm(null)); }, []);
   useEffect(() => { api<AiState>('/api/ai/settings').then((r) => { setAi(r); setLang(r.lang); }).catch(() => setAi(null)); }, []);
   // the lines change (a pick, an upload): the suggestions are read again when asked
   const key = lines.map((l) => `${l.id}:${l.picked ?? 0}`).join(',');
@@ -113,12 +118,15 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
         if (left > 1e-9 && s.autoQty < left - 1e-9) {
           try { hist = await api<HistR>(`/api/so-history?so=${encodeURIComponent(l.so)}&li=${encodeURIComponent(String(l.li))}&item=${encodeURIComponent(l.item)}&except=${encodeURIComponent(l.week || week)}`); } catch { hist = null; }
         }
-        out[l.id] = { c, err, left, autoQty: s.autoQty, reason: w.reason, detail: w.detail, sugs: s.sugs, hist };
+        const fc = c && left > 1e-9 && s.autoQty < left - 1e-9 ? featuresOf(c) : [];
+        // a ranking needs a choice: two rolls or more — the best SAP fit first, then what people pick (a saved model)
+        const learned = fc.length >= 2 ? rank(lm, fc).slice(0, 3) : [];
+        out[l.id] = { c, err, left, autoQty: s.autoQty, reason: w.reason, detail: w.detail, sugs: s.sugs, hist, learned };
         done++; setProg(`${done} / ${lines.length}`);
       }
     }));
     setRes(out); setProg(''); setBusy(false);
-  }, [lines, week, plan]);
+  }, [lines, week, plan, lm]);
 
   const rowsAll = lines.map((l) => ({ l, r: res[l.id] })).filter((x) => x.r);
   // the lines Pick all matched cannot pick in full
@@ -137,6 +145,7 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
       already_sent_zmmbe_plant_locations: r.c?.sent ?? null,
       earlier_picks_of_this_so_li_item: (r.hist?.rows || []).slice(0, 8).map((h) => ({ pick_id: h.pick_id || h.week, date: h.date, plant: h.plant, plan_qty: h.plan_qty, picked: h.picked, rolls: h.rolls, sending_confirmation: h.sending.map((x) => x.title) })),
       earlier_picked_total: r.hist?.picked ?? 0,
+      best_sap_fit_rolls: (r.learned || []).map((x) => ({ pallet: x.p, sap_fields_matching: Math.round(x.sap * 100) + '%', lot_hu_qty_all_match: x.exact, people_choose_it: x.prob == null ? null : Math.round(x.prob * 100) + '%' })),
     };
     try {
       const a = await api<{ text: string }>('/api/ai/explain', { method: 'POST', body: { facts, lang } });
@@ -174,6 +183,12 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
                   </div>
                   <div className="ms-why"><span className="pill">{r.reason}</span> <span className="small">{r.detail}</span>{SI[r.reason] && <div className="small ms-si" lang="si">{SI[r.reason]}</div>}</div>
                   <History r={r} />
+                  {(r.learned || []).length > 0 && (
+                    <div className="ms-learn small" title="The rolls the pick window offers, the best fit to the SAP reports first (Lot, Supplier Hu, QTY, then the other SAP fields); among equal fits, the one people pick more (Settings → Pick learning). A ranking only — check the roll.">
+                      <b>⭐ Best SAP match</b> {r.learned!.map((x, i) => <span key={x.p} className={`ms-lp${i === 0 ? ' top' : ''}`}><span className="mono">{x.p}</span> {x.exact ? 'Lot · HU · QTY ✓' : `SAP ${Math.round(x.sap * 100)}%`}{x.prob != null ? <span className="muted"> · people {Math.round(x.prob * 100)}%</span> : null}</span>)}
+                      <span lang="si" className="muted"> · SAP reports වලට වැඩියෙන්ම ගැලපෙන roll එක මුලින් — check කරන්න</span>
+                    </div>
+                  )}
                   {r.sugs.length > 0 ? (
                     <ul className="ms-sugs">{r.sugs.map((s, i) => (
                       <li key={i} className={`k-${s.kind}`}><span className="ms-kind">{KIND[s.kind]}</span>{s.pallet && <span className="mono ms-pal">{s.pallet}</span>}{s.qty != null && <span className="ms-q">{q(s.qty)}</span>}<span className="small ms-note">{s.note}</span></li>
