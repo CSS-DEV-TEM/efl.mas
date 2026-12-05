@@ -17,7 +17,9 @@ import { smartSuggest } from '@/lib/rollSuggest';
 type LineP = Line & { picked?: number };
 type Plan = (c: Candidates) => { sel: Record<string, { qty: string }> };
 type Sug = { kind: 'auto' | 'shared' | 'check' | 'smart' | 'nobarcode' | 'manual' | 'blocked' | 'free'; pallet?: string; qty?: number; note: string };
-type Res = { c: Candidates | null; err: string; left: number; autoQty: number; reason: string; detail: string; sugs: Sug[] };
+type Hist = { pick_id: string; week: string; date: string | null; plant: string | null; li: string; item: string; plan_qty: number; picked: number; rolls: number; last: string | null; pallets: string[]; sending: { id: number; title: string | null; at: string }[] };
+type HistR = { rows: Hist[]; picked: number; rolls: number };
+type Res = { c: Candidates | null; err: string; left: number; autoQty: number; reason: string; detail: string; sugs: Sug[]; hist?: HistR | null };
 type AiState = { on: boolean; bound: boolean; lang: 'si' | 'en' };
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -105,7 +107,13 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
         try { c = await api<Candidates>(`/api/pick/candidates?week=${encodeURIComponent(l.week || week)}&key=${encodeURIComponent(l.key)}&date=${encodeURIComponent(l.date ?? '')}`); } catch (e) { err = e instanceof Error ? e.message : 'failed'; }
         const w = notPickedWhy(c, l, err);
         const s = c ? suggestions(c, plan) : { sugs: [], autoQty: 0 };
-        out[l.id] = { c, err, left: c ? Math.max(0, r3(c.need - c.picked)) : 0, autoQty: s.autoQty, reason: w.reason, detail: w.detail, sugs: s.sugs };
+        const left = c ? Math.max(0, r3(c.need - c.picked)) : 0;
+        // v251: a line that needs a manual choice — was this SO / LI / Item sent before (other Picks of this system)?
+        let hist: HistR | null = null;
+        if (left > 1e-9 && s.autoQty < left - 1e-9) {
+          try { hist = await api<HistR>(`/api/so-history?so=${encodeURIComponent(l.so)}&li=${encodeURIComponent(String(l.li))}&item=${encodeURIComponent(l.item)}&except=${encodeURIComponent(l.week || week)}`); } catch { hist = null; }
+        }
+        out[l.id] = { c, err, left, autoQty: s.autoQty, reason: w.reason, detail: w.detail, sugs: s.sugs, hist };
         done++; setProg(`${done} / ${lines.length}`);
       }
     }));
@@ -126,6 +134,9 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
       system_suggestions: r.sugs.map((s) => ({ type: KIND[s.kind], pallet: s.pallet ?? null, qty: s.qty ?? null, note: s.note })),
       zinsr_lots: (r.c?.lots || []).slice(0, 6).map((x) => ({ lot: x.lot, batch: x.batch, qty: x.qty, still_gives: x.cap ?? x.need ?? null })),
       blocked_rolls: (r.c?.blocked || []).slice(0, 5).map((b) => ({ pallet: b.pallet, why: b.why })),
+      already_sent_zmmbe_plant_locations: r.c?.sent ?? null,
+      earlier_picks_of_this_so_li_item: (r.hist?.rows || []).slice(0, 8).map((h) => ({ pick_id: h.pick_id || h.week, date: h.date, plant: h.plant, plan_qty: h.plan_qty, picked: h.picked, rolls: h.rolls, sending_confirmation: h.sending.map((x) => x.title) })),
+      earlier_picked_total: r.hist?.picked ?? 0,
     };
     try {
       const a = await api<{ text: string }>('/api/ai/explain', { method: 'POST', body: { facts, lang } });
@@ -149,7 +160,8 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
       </div>
       {open && rowsAll.length > 0 && (
         <>
-          <p className="ms-sum">{manual.length ? <><b>{manual.length}</b> line{manual.length === 1 ? '' : 's'} need{manual.length === 1 ? 's' : ''} a manual choice</> : <b>No line needs a manual choice</b>}{autoOk ? <> · {autoOk} line{autoOk === 1 ? '' : 's'} Pick all matched can pick in full</> : null}</p>
+          <p className="ms-sum">{manual.length ? <><b>{manual.length}</b> line{manual.length === 1 ? '' : 's'} need{manual.length === 1 ? 's' : ''} a manual choice</> : <b>No line needs a manual choice</b>}{manual.length ? <> · manual QTY <b>{q(manual.reduce((t, x) => t + (x.r.left - x.r.autoQty), 0))}</b></> : null}{autoOk ? <> · {autoOk} line{autoOk === 1 ? '' : 's'} Pick all matched can pick in full</> : null}
+            {(() => { const sb = manual.filter((x) => (x.r.hist?.picked ?? 0) > 1e-9 || (Number(x.r.c?.sent) || 0) > 1e-9); return sb.length ? <><br /><span className="ms-sb">↺ {sb.length} of them were sent before (earlier Picks{sb.some((x) => (Number(x.r.c?.sent) || 0) > 1e-9) ? ' / ZMMBE Already sent' : ''}) — see “Sent before” on each</span> <span lang="si" className="small">· {sb.length}ක් කලින් යවලා තියෙනවා</span></> : null; })()}</p>
           <div className="ms-list">
             {manual.map(({ l, r }) => {
               const at = aiText[l.id];
@@ -161,6 +173,7 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
                     {canEdit && <button type="button" className="btn sm primary ms-go" disabled={blocked} title={blocked ? 'Manual pick is blocked for now' : 'Open the pick window of this line'} onClick={() => onPick(l)}>Review &amp; pick</button>}
                   </div>
                   <div className="ms-why"><span className="pill">{r.reason}</span> <span className="small">{r.detail}</span>{SI[r.reason] && <div className="small ms-si" lang="si">{SI[r.reason]}</div>}</div>
+                  <History r={r} />
                   {r.sugs.length > 0 ? (
                     <ul className="ms-sugs">{r.sugs.map((s, i) => (
                       <li key={i} className={`k-${s.kind}`}><span className="ms-kind">{KIND[s.kind]}</span>{s.pallet && <span className="mono ms-pal">{s.pallet}</span>}{s.qty != null && <span className="ms-q">{q(s.qty)}</span>}<span className="small ms-note">{s.note}</span></li>
@@ -187,3 +200,27 @@ export default function ManualSuggest({ week, lines, canEdit, blocked, plan, onP
   );
 }
 export { suggestions as manualSuggestions };
+
+const dmy = (d: string | null) => (d && /^\d{4}-\d{2}-\d{2}/.test(d) ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : d || '–');
+/** v251: sent before — ZMMBE "Already sent" (plant locations) and the earlier Picks of the same SO / LI / Item */
+function History({ r }: { r: Res }) {
+  const sent = Number(r.c?.sent) || 0;
+  const h = r.hist;
+  if (!sent && !h) return null;
+  const rows = (h?.rows || []).filter((x) => x.plan_qty > 1e-9 || x.picked > 1e-9);
+  const sentRows = rows.filter((x) => x.picked > 1e-9);
+  if (!sent && !rows.length) return <div className="ms-hist none small"><b>Sent before:</b> not in an earlier Pick of this system · <span lang="si">කලින් Pick එකකින් යවලා නැහැ</span></div>;
+  return (
+    <div className="ms-hist small">
+      <b>Sent before</b>
+      {sent > 1e-9 && <div>ZMMBE “Already sent” (plant locations): <b>{q(sent)}</b> · <span lang="si">Plant එකට දැනටමත් {q(sent)}ක් යවලා (ZMMBE)</span></div>}
+      {sentRows.length > 0 && <div lang="si">මේ SO / LI / Item එක කලින් Pick {sentRows.length}කින් <b>{q(h!.picked)}</b>ක් (rolls {h!.rolls}) pick කරලා තියෙනවා.</div>}
+      {rows.length > 0 && (
+        <ul>{rows.slice(0, 6).map((x, i) => (
+          <li key={i}><span className="mono">{x.pick_id || x.week}</span> · {dmy(x.date)}{x.plant ? ` · ${x.plant}` : ''} · plan {q(x.plan_qty)} · picked <b>{q(x.picked)}</b>{x.rolls ? ` (${x.rolls} roll${x.rolls === 1 ? '' : 's'})` : ''}{x.last ? ` · last ${dmy(String(x.last).slice(0, 10))}` : ''}
+            {x.sending.length > 0 && <span className="ms-send"> · ✉ Sending Confirmation: {x.sending[0].title || 'saved'}</span>}</li>
+        ))}{rows.length > 6 && <li className="muted">{rows.length - 6} more…</li>}</ul>
+      )}
+    </div>
+  );
+}
