@@ -198,6 +198,7 @@ const BASE_SCHEMA = [
   'CREATE TABLE IF NOT EXISTS send_conf (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, plant TEXT NOT NULL, day TEXT NOT NULL, title TEXT, note TEXT)',
   'CREATE TABLE IF NOT EXISTS send_file (id INTEGER PRIMARY KEY AUTOINCREMENT, conf_id INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT, size INTEGER, parts INTEGER NOT NULL DEFAULT 0)',
   'CREATE TABLE IF NOT EXISTS send_part (file_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file_id, n))',
+  'CREATE TABLE IF NOT EXISTS learn_event (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, week TEXT, line TEXT, kind TEXT, fv INTEGER, left_qty REAL, chosen TEXT, cands TEXT)',
   'CREATE INDEX IF NOT EXISTS idx_send_conf_day ON send_conf (day, plant)',
   // schema 46 (v226): notifications (a plan uploaded from the MAS Plan Portal) and how far each user has read
   'CREATE TABLE IF NOT EXISTS notify (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, rid TEXT)',
@@ -294,7 +295,7 @@ const BASE_SCHEMA = [
 ];
 /** per system (each has its own database) */
 const schemaDone = new Set<string>();
-const SCHEMA_V = '49';
+const SCHEMA_V = '50';
 async function ensureSchema(env: Env) {
   const dk = env.DIV || 'active';
   if (schemaDone.has(dk) || !env.DB) return;
@@ -584,6 +585,8 @@ async function ensureSchema(env: Env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`),
   ]);
+  // schema 50 (v252): Pick learning — every manual pick with the rolls the pick window offered (to learn how people choose)
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS learn_event (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, week TEXT, line TEXT, kind TEXT, fv INTEGER, left_qty REAL, chosen TEXT, cands TEXT)').run();
   // schema 49 (v248): Sending Confirmation — the mail confirming what goes to a plant on a day, kept with its files
   await env.DB.batch([env.DB.prepare('CREATE TABLE IF NOT EXISTS send_conf (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, by_user TEXT, plant TEXT NOT NULL, day TEXT NOT NULL, title TEXT, note TEXT)'), env.DB.prepare('CREATE TABLE IF NOT EXISTS send_file (id INTEGER PRIMARY KEY AUTOINCREMENT, conf_id INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT, size INTEGER, parts INTEGER NOT NULL DEFAULT 0)'), env.DB.prepare('CREATE TABLE IF NOT EXISTS send_part (file_id INTEGER NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file_id, n))'), env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_send_conf_day ON send_conf (day, plant)')]);
   // schema 48 (v235): Email auto — the mail's choices (system, plant, day, Normal / Offsite, cut roll tally) and its questions
@@ -767,7 +770,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 165; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 167; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5261,7 +5264,53 @@ const dateIn = (t: string): string | null => {
 };
 /** v241: every reply as a card that is easy to tell apart — a coloured band (what it is / what to do), the Pick ID, and the
  *  reply options as pills (the plain text goes too) */
-function inboxCard(o: { status: string; title?: string | null; div?: string | null; picks: { rid: string; pick_id: string | null }[]; text: string; err?: string | null; link?: string | null; plName?: string | null; files?: string[] }): string {
+/**
+ * v252: the plant summary of a Packing List mail — every Pick of that plant on that day (as the planner's "Sending
+ * Conformation" mail lists them): Req (1st, 2nd …), Total Qty and Total Rolls picked, JOB ID, Pick ID and the plan's remarks.
+ * Read only (the picks, the JOB IDs and the plan as they are).
+ */
+async function plantSummary(e: Env, rids: string[]): Promise<{ text: string; html: string; jobs: Map<string, string> } | null> {
+  const r0 = rids[0] ?? '';
+  const [day, plant] = [r0.slice(0, 10), r0.split('~')[1] ?? ''];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !plant) return null;
+  let all = (await e.DB.prepare('SELECT rid, round FROM pick_round WHERE day = ? AND UPPER(plant) = UPPER(?) ORDER BY round').bind(day, plant).all<{ rid: string; round: number }>()).results.map((x) => ({ rid: String(x.rid), round: Number(x.round) }));
+  for (const r of rids) if (!all.some((x) => x.rid === r)) all.push({ rid: r, round: Number(r.split('~')[2]) || 0 });
+  all = all.sort((a, b) => a.round - b.round);
+  const ids = JSON.stringify(all.map((x) => x.rid));
+  const [pk, jb, rm] = await Promise.all([
+    e.DB.prepare('SELECT week, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(*) n FROM picks WHERE week IN (SELECT value FROM json_each(?1)) AND cancelled_at IS NULL GROUP BY week').bind(ids).all<Row>(),
+    e.DB.prepare('SELECT rid, job_id FROM pick_job WHERE rid IN (SELECT value FROM json_each(?1))').bind(ids).all<Row>(),
+    e.DB.prepare("SELECT week, GROUP_CONCAT(DISTINCT TRIM(remarks)) r FROM plan WHERE week IN (SELECT value FROM json_each(?1)) AND TRIM(COALESCE(remarks, '')) <> '' GROUP BY week").bind(ids).all<Row>(),
+  ]);
+  const uids = await ensureUids(e, all.map((x) => x.rid));
+  const jobs = new Map(jb.results.map((x) => [String(x.rid), String(x.job_id)]));
+  const ord = (n: number) => (n % 100 >= 11 && n % 100 <= 13 ? `${n}th` : `${n}${['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`);
+  const rows = all.map((x) => {
+    const p = pk.results.find((y) => y.week === x.rid);
+    const rem = String(rm.results.find((y) => y.week === x.rid)?.r ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+    return { rid: x.rid, req: x.round ? ord(x.round) : '–', qty: Number(p?.q ?? 0), rolls: Number(p?.n ?? 0), job: jobs.get(x.rid) ?? '', uid: uids.get(x.rid) ?? '', rem: rem.slice(0, 3).join(', ') + (rem.length > 3 ? '…' : ''), mine: rids.includes(x.rid) };
+  }).filter((x) => x.mine || x.rolls > 0);
+  if (!rows.length) return null;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const tq = r3(rows.reduce((t, x) => t + x.qty, 0)), tr = rows.reduce((t, x) => t + x.rolls, 0);
+  const dd = `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}`;
+  const head = ['Req', 'Total Qty', 'Total Rolls', 'JOB ID', 'Pick ID', 'Remarks'];
+  const cells = rows.map((x) => [x.req, String(x.qty), String(x.rolls), x.job || '—', x.uid || '—', `${x.rem}${x.mine && rows.length > 1 ? (x.rem ? ' ' : '') + '◀ this Packing List' : ''}`]);
+  const tot = ['Total', String(tq), String(tr), '', '', ''];
+  const w = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i].length), tot[i].length));
+  const line = (c: string[]) => '  ' + c.map((v, i) => (i === 1 || i === 2 ? v.padStart(w[i]) : v.padEnd(w[i]))).join('   ').trimEnd();
+  const text = [`Plant summary — ${plant} · ${dd}:`, line(head), ...cells.map(line), line(tot)].join('\n');
+  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const td = (v: string, right = false, b = false) => `<td style="border:1px solid #d0d5dd;padding:4px 10px;${right ? 'text-align:right;' : ''}${b ? 'font-weight:700;' : ''}white-space:nowrap">${esc(v)}</td>`;
+  const html = `<div style="margin:10px 0 4px;font-weight:700;color:#222">Plant summary — ${esc(plant)} · ${dd}</div>`
+    + `<table style="border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:13px;margin-bottom:8px">`
+    + `<tr style="background:#f2f4f7">${head.map((h, i) => `<th style="border:1px solid #d0d5dd;padding:4px 10px;text-align:${i === 1 || i === 2 ? 'right' : 'left'}">${h}</th>`).join('')}</tr>`
+    + rows.map((x, k) => `<tr${x.mine && rows.length > 1 ? ' style="background:#ecfbf1"' : ''}>${td(cells[k][0], false, true)}${td(cells[k][1], true)}${td(cells[k][2], true)}<td style="border:1px solid #d0d5dd;padding:4px 10px;font-family:Consolas,monospace;font-weight:700">${esc(cells[k][3])}</td><td style="border:1px solid #d0d5dd;padding:4px 10px;font-family:Consolas,monospace">${esc(cells[k][4])}</td>${td(cells[k][5])}</tr>`).join('')
+    + `<tr style="background:#f2f4f7">${td('Total', false, true)}${td(String(tq), true, true)}${td(String(tr), true, true)}${td('')}${td('')}${td('')}</tr></table>`;
+  return { text, html, jobs };
+}
+
+function inboxCard(o: { status: string; title?: string | null; div?: string | null; picks: { rid: string; pick_id: string | null }[]; text: string; err?: string | null; link?: string | null; plName?: string | null; files?: string[]; table?: string | null }): string {
   const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const K: Record<string, [string, string, string, string]> = {
     check: ['⚠️', 'ACTION NEEDED — which system and plant?', '#b45309', '#fff7e6'],
@@ -5305,6 +5354,7 @@ function inboxCard(o: { status: string; title?: string | null; div?: string | nu
     + (o.err ? `<div style="background:#fdecea;border-radius:8px;padding:8px 12px;margin-bottom:8px;color:#b42318"><b>Your reply was not clear:</b> ${esc(o.err)}</div>` : '')
     + (o.files?.length ? `<div style="font-size:12.5px;color:#444;margin-bottom:8px">📎 ${o.files.map(esc).join(' · ')}</div>` : '')
     + `<div style="line-height:1.45">${body}</div>`
+    + (o.table ?? '')
     + (o.link ? `<p style="margin:12px 0"><a href="${esc(o.link)}" style="background:${col};color:#fff;text-decoration:none;padding:7px 14px;border-radius:16px;font-weight:600">📦 Open the Packing List in the system</a></p>` : '')
     + `</div>`;
 }
@@ -5728,6 +5778,65 @@ async function handleSoHistory(env: Env, req: Request) {
   return json({ so, li, item, rows, picked: r3(rows.reduce((t, x) => t + x.picked, 0)), rolls: rows.reduce((t, x) => t + x.rolls, 0) });
 }
 
+/**
+ * v252: Pick learning — the system's own model, learnt from how people pick by hand. Each manual pick in the pick window
+ * sends what it offered (each roll's features) and what was chosen; an Admin trains the model in the browser (Settings →
+ * Pick learning) and saves its weights here. The model only ranks the rolls the system already offers (a ⭐ in Manual pick
+ * suggestions): it never picks and never changes a rule. Nothing leaves the system.
+ */
+async function handleLearn(env: Env, req: Request, p: string) {
+  const u = new URL(req.url);
+  if (p === '/api/learn/event' && req.method === 'POST') {
+    const s = await requireUser(env, req, 'editor');
+    const b = (await req.json().catch(() => ({}))) as { week?: string; key?: string; kind?: string; fv?: number; left?: number; chosen?: unknown; cands?: unknown };
+    const chosen = (Array.isArray(b.chosen) ? b.chosen : []).map((x) => String(x).slice(0, 60)).slice(0, 60);
+    const cands = (Array.isArray(b.cands) ? b.cands : []).slice(0, 80).map((c) => {
+      const x = c as { p?: unknown; t?: unknown; f?: unknown };
+      return { p: String(x.p ?? '').slice(0, 60), t: String(x.t ?? '').slice(0, 12), f: (Array.isArray(x.f) ? x.f : []).slice(0, 40).map((v) => Math.round((Number(v) || 0) * 1e4) / 1e4) };
+    }).filter((c) => c.p);
+    if (!chosen.length || cands.length < 2) return json({ ok: true, skipped: true });
+    await env.DB.prepare('INSERT INTO learn_event (at, by_user, week, line, kind, fv, left_qty, chosen, cands) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(now(), s.u, String(b.week ?? '').slice(0, 60), String(b.key ?? '').slice(0, 120), b.kind === 'offsite' ? 'offsite' : 'normal', Math.round(Number(b.fv) || 1), Number(b.left) || 0, JSON.stringify(chosen), JSON.stringify(cands)).run();
+    return json({ ok: true });
+  }
+  if (p === '/api/learn/events' && req.method === 'GET') {
+    await requireUser(env, req, 'admin');
+    const fv = Math.round(Number(u.searchParams.get('fv')) || 1);
+    const rows = (await env.DB.prepare('SELECT id, at, by_user, kind, left_qty, chosen, cands FROM learn_event WHERE fv = ? ORDER BY id DESC LIMIT 5000').bind(fv).all<Row>()).results;
+    return json({ events: rows.reverse().map((r) => ({ ...r, chosen: JSON.parse(String(r.chosen || '[]')), cands: JSON.parse(String(r.cands || '[]')) })) });
+  }
+  if (p === '/api/learn/model') {
+    if (req.method === 'POST') {
+      const s = await requireUser(env, req, 'admin');
+      const b = (await req.json().catch(() => ({}))) as { model?: unknown; clear?: boolean };
+      if (b.clear) { await env.DB.prepare("DELETE FROM config WHERE k = 'learn_model'").run(); return json({ ok: true }); }
+      const m = b.model as { fv?: number; w?: unknown; names?: unknown } | undefined;
+      if (!m || !Array.isArray(m.w) || m.w.length > 64 || !(m.w as unknown[]).every((v) => Number.isFinite(Number(v)))) throw new HttpError(400, 'Not a model.');
+      const body = JSON.stringify({ ...m, by: s.u, at: now() });
+      if (body.length > 20000) throw new HttpError(413, 'Model too big.');
+      await env.DB.batch([env.DB.prepare("INSERT INTO config (k, v) VALUES ('learn_model', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(body),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'settings', 'Pick learning: saved a trained model')]);
+      return json({ ok: true });
+    }
+    await requireUser(env, req, 'viewer');
+    const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'learn_model'").first<{ v: string }>();
+    let model: unknown = null; try { model = r ? JSON.parse(r.v) : null; } catch { model = null; }
+    const n = await env.DB.prepare('SELECT COUNT(*) n, COUNT(DISTINCT by_user) u FROM learn_event').first<Row>();
+    return json({ model, events: Number(n?.n ?? 0), users: Number(n?.u ?? 0) });
+  }
+  if (p === '/api/learn/report' && req.method === 'GET') {
+    await requireUser(env, req, 'admin');
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(u.searchParams.get('from') || '') ? u.searchParams.get('from')! : '0000';
+    const users = (await env.DB.prepare(`SELECT r.by_user u, SUM(r.auto = 0) manual, SUM(r.auto <> 0) auto, ROUND(SUM(CASE WHEN r.auto = 0 THEN r.qty ELSE 0 END), 3) manual_qty,
+        SUM(CASE WHEN r.auto = 0 THEN r.rolls ELSE 0 END) manual_rolls, SUM(r.closed = 1) closed, ROUND(SUM(COALESCE(r.short, 0)), 3) short, SUM(r.kind = 'offsite') offsite, MIN(r.day) first, MAX(r.day) last
+      FROM pick_req r WHERE r.cancelled_at IS NULL AND r.day >= ? GROUP BY r.by_user ORDER BY manual DESC`).bind(from).all<Row>()).results;
+    const cancelled = (await env.DB.prepare('SELECT by_user u, COUNT(*) n FROM pick_req WHERE cancelled_at IS NOT NULL AND day >= ? GROUP BY by_user').bind(from).all<Row>()).results;
+    const ev = (await env.DB.prepare('SELECT by_user u, COUNT(*) n FROM learn_event WHERE substr(at, 1, 10) >= ? GROUP BY by_user').bind(from).all<Row>()).results;
+    return json({ users: users.map((x) => ({ ...x, cancelled: Number(cancelled.find((c) => c.u === x.u)?.n ?? 0), events: Number(ev.find((e) => e.u === x.u)?.n ?? 0) })) });
+  }
+  throw new HttpError(404, 'Not found.');
+}
+
 async function handleSending(env: Env, req: Request, p: string) {
   const url = new URL(req.url);
   if (p === '/api/sending/file' && req.method === 'GET') {
@@ -5862,6 +5971,11 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     const site = await siteOf(env, req);
     // v242: a Packing List made by Email auto also goes to the addresses saved in Settings (a separate mail, with a summary)
     const plTo = await inboxPlTo(env);
+    // v252: the plant summary (with the JOB IDs) of each Packing List mail
+    const sumOf = new Map<number, { text: string; html: string; jobs: Map<string, string> }>();
+    for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
+      try { const sm = await plantSummary(inboxEnv(env0, optsOf(m.opts).div ?? 'active'), String(m.rid ?? '').split(',').filter(Boolean)); if (sm) sumOf.set(Number(m.id), sm); } catch { /* the mail goes without it */ }
+    }
     const sendOf = new Map<number, { to: string[]; subject: string; text: string; html: string }>();
     if (plTo.length) {
       for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
@@ -5891,6 +6005,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
         const text = [
           `Packing List — ${sys} · ${plant} · ${dd}`, '',
           `Pick ID: ${parts.map((x) => `${x.uid} (${x.rid})`).join(', ')}`,
+          ...(() => { const j = parts.map((x) => sumOf.get(Number(m.id))?.jobs.get(x.rid)).filter(Boolean); return j.length ? [`JOB ID: ${j.join(', ')}`] : []; })(),
           `Pick: ${kind}`,
           `Plan: ${tot.lines} lines · QTY ${tot.qty}`,
           `Picked: ${tot.pLines} lines · ${tot.rolls} rolls · QTY ${tot.pQty}`,
@@ -5899,10 +6014,11 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
           ...(link ? [`Open it in the system (sign in): ${link}`] : []),
           '', ...(m.status === 'mailpl' ? [] : [`Run: ${String(m.note ?? '')}`]),
           m.status === 'mailpl' ? `Made on Pick & Dispatch by ${String(m.from_addr ?? '')}` : `Mail: “${String(m.subject ?? '')}” from ${String(m.from_addr ?? '')}`,
+          ...(sumOf.get(Number(m.id)) ? ['', sumOf.get(Number(m.id))!.text] : []),
         ].join('\n');
         sendOf.set(Number(m.id), {
           to: plTo, subject: `Packing List · ${plant} · ${dd} · ${parts.map((x) => x.uid).join(', ')} (${sys})`, text,
-          html: inboxCard({ status: 'done', div: d, picks: pk, text: text.split('\n').slice(2).join('\n'), link, plName: plf ? String(plf.name) : null, files: plf ? [String(plf.name)] : [] }),
+          html: inboxCard({ status: 'done', div: d, picks: pk, text: (sumOf.get(Number(m.id)) ? text.slice(0, text.lastIndexOf('\n\nPlant summary')) : text).split('\n').slice(2).join('\n'), link, plName: plf ? String(plf.name) : null, files: plf ? [String(plf.name)] : [], table: sumOf.get(Number(m.id))?.html ?? null }),
         });
       }
     }
@@ -5917,7 +6033,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       const menu = INBOX_MENU({ pick: !!picks.length || (m.status === 'answer' && !!(o as { pickCtx?: boolean }).pickCtx) });
       const own = m.status === 'answer' ? (o as { html?: string }).html ?? null : null;
       const txt = ['check', 'confirm', 'answer'].includes(String(m.status)) ? String(o.ask ?? '') : String(m.note ?? (m.status === 'deleted' ? 'The Pick was deleted.' : ''));
-      const html = own ?? inboxCard({ status: String(m.status), title: String(m.note ?? '').split(' — ')[0], div: o.div ?? null, picks, text: txt, err: o.err ?? null, link: m.pl_token && m.status === 'done' ? plLink(site, String(m.pl_token)) : null, plName: m.status === 'done' ? (pl[0]?.name as string | undefined) ?? null : null, files: (m.status === 'check' ? [] : pl).map((f) => String(f.name)) });
+      const html = own ?? inboxCard({ status: String(m.status), title: String(m.note ?? '').split(' — ')[0], div: o.div ?? null, picks, text: txt, err: o.err ?? null, link: m.pl_token && m.status === 'done' ? plLink(site, String(m.pl_token)) : null, plName: m.status === 'done' ? (pl[0]?.name as string | undefined) ?? null : null, files: (m.status === 'check' ? [] : pl).map((f) => String(f.name)), table: m.status === 'done' ? sumOf.get(Number(m.id))?.html ?? null : null });
       return { ...rest, send: sendOf.get(Number(m.id)) ?? null, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
     }) });
   }
@@ -6266,6 +6382,7 @@ const PURGE_PARTS: [string, string, string][] = [
   ['Sending confirmations', 'send_conf', 'day < ?1'],
   ['Sending confirmation files', 'send_file', 'conf_id NOT IN (SELECT id FROM send_conf)'],
   ['Sending confirmation file parts', 'send_part', 'file_id NOT IN (SELECT id FROM send_file)'],
+  ['Pick learning events', 'learn_event', 'at < ?2'],
   ['Usage counts', 'live_day', 'day < ?1'],
   ['Usage counts', 'live_ep', 'day < ?1'],
 ];
@@ -8614,6 +8731,7 @@ export default {
       else if (p === '/api/sending' || p.startsWith('/api/sending/')) res = await handleSending(env, req, p);
       else if (p.startsWith('/api/ai/')) res = await handleAi(env, req, p);
       else if (p === '/api/so-history') res = await handleSoHistory(env, req);
+      else if (p.startsWith('/api/learn/')) res = await handleLearn(env, req, p);
       else if (p === '/api/repick') res = await handleRepick(env, req);
       else if (p === '/api/used') res = await handleUsed(env, req);
       else if (p === '/api/remark-report') res = await handleRemarkReport(env, req);

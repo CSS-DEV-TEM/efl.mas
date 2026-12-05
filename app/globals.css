@@ -2697,3 +2697,16 @@ table.tbl td, table.mini td { border-color: var(--line); }
 .ms-hist li { margin: 2px 0; overflow-wrap: anywhere; }
 .ms-send { color: #9a3412; }
 .ms-sb { color: #9a3412; font-weight: 600; }
+/* v252: Pick learning */
+.ms-learn { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.ms-lp { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.ms-lp.top { border-color: #ca8a04; background: #fef9c3; color: #713f12; font-weight: 600; }
+.lr-stats { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.lr-stats > div { border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; min-width: 150px; display: flex; flex-direction: column; }
+.lr-stats b { font-size: 18px; }
+.lr-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.lr-model, .lr-users { margin-top: 16px; }
+.lr-model h3, .lr-users h3 { margin: 0 0 6px; }
+.lr-uh { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
+table.mini.lr-w td { white-space: normal; }
+.lr-w td.ok { color: #166534; } .lr-w td.bad { color: #991b1b; }
