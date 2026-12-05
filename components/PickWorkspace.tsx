@@ -20,7 +20,7 @@ import ManualSuggest from './ManualSuggest';
 import { featuresOf, FV as LEARN_FV } from '@/lib/learn';
 import { startTask } from '@/lib/progress';
 import {
-  PICK_SRCS, type PLIssue, type NotPicked, notPickedWhy, korberWorkbook, ordinal, packingListWorkbook, saveWorkbook, workbookBytes, uploadPickFile, korberCheckText, docText,
+  PICK_SRCS, isHand, type PLIssue, type NotPicked, notPickedWhy, korberWorkbook, ordinal, packingListWorkbook, saveWorkbook, workbookBytes, uploadPickFile, korberCheckText, docText,
   pickNote, parsePackingListFile, planPickWorkbook, type PPLine, type PPRoll, type PLPiece, type Candidate, type Candidates, type KorberRow, type SapFit, type ManualRoll, type NbOption, type NoBarcodeRoll, type PickHistory, type PickSrc,
 } from '@/lib/pick';
 
@@ -2081,8 +2081,8 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
                     <table className="mini">
                       <thead><tr><th>Pallet</th><th>Lot</th><th>Shade</th><th className="n">Roll qty</th><th className="n">Picked</th><th>Insp. lot</th><th>Note</th><th /></tr></thead>
                       <tbody>{rolls.map((p) => (
-                        <tr key={p.id} className={p.cancelled_at ? 'gone' : ''}>
-                          <td className="mono">{p.pallet}</td><td>{p.lot}</td><td>{p.shade}</td><td className="n">{fmtQty(p.roll_qty)}</td>
+                        <tr key={p.id} className={`${p.cancelled_at ? 'gone' : ''}${isHand(p) ? ' hand' : ''}`} title={isHand(p) ? 'Chosen by hand — a Swatch Cutting Roll (green on the Packing List, and on its own sheet)' : undefined}>
+                          <td className="mono">{p.pallet}{isHand(p) && <span className="pill hand-pill" style={{ marginLeft: 4 }}>swatch</span>}</td><td>{p.lot}</td><td>{p.shade}</td><td className="n">{fmtQty(p.roll_qty)}</td>
                           <td className="n">{fmtQty(p.qty)}{p.partial ? <span className="pill accent" style={{ marginLeft: 4 }}>cut</span> : ''}</td><td>{p.insp_lot}</td><td className="muted">{p.note}</td>
                           <td style={{ whiteSpace: 'nowrap' }}>{canEdit && (boss || r.by_user === me) && <>
                             <button className="btn sm danger" title="A problem with this roll: take it off the pick into Rejected rolls (it is not picked again) and assign another Korber roll" onClick={() => rejectRoll(p.id, p.pallet)}>Reject</button>{' '}

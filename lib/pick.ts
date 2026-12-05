@@ -103,6 +103,13 @@ export interface PickReq { id: number; day: string; seq: number; pick_no: string
 export interface PickRoll { id: number; req_id: number; day: string; week: string; line: string; so: string; li: string; item: string; pallet: string; qty: number; roll_qty: number; partial: number; shade: string | null; lot: string | null; insp_lot: string | null; batch: string | null; note: string | null; by_user: string; at: string; cancelled_at: string | null; korber: string | null; /** v162: TRANSFER NOTE (JSON of TnRoll) */ tn?: string | null; /** picked from the pallet before this pick */ prior?: number; /** ZROLLMGT QM Comment 1 (the inspection Report Number) */ qm1?: string | null }
 export interface PickHistory { day: string | null; requests: PickReq[]; picks: PickRoll[]; days: { day: string; n: number; open: number }[]; korberHeader: unknown[] | null }
 
+/**
+ * v254: a Korber roll chosen by hand in the pick window (No Barcode / Manual / + Manual pallet / a replacement) — a Swatch
+ * Cutting Roll: green on the Packing List and on a sheet of its own. Picks saved from v254 carry hand = 1; older ones are
+ * known by their note (the words the pick saved with them).
+ */
+export const isHand = (p: { hand?: number | null; note?: string | null }): boolean =>
+  p.hand != null ? Number(p.hand) === 1 : /^(Manual pick for roll|Manual pallet for a shortage|Replacement for rejected)|chosen by /.test(String(p.note ?? ''));
 /** v162: a pick's TRANSFER NOTE (null = not a TN roll) */
 export const tnOf = (p: { tn?: string | null }): TnRoll | null => { if (!p.tn) return null; try { const t = JSON.parse(p.tn) as TnRoll; return t && t.tn ? t : null; } catch { return null; } };
 export const ordinal = (n: number) => { const v = n % 100, s = ['th', 'st', 'nd', 'rd']; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
@@ -208,6 +215,8 @@ const ST = {
   cut: { font: { bold: true, color: { rgb: '9C0006' } }, fill: { patternType: 'solid', fgColor: { rgb: 'FFC7CE' } }, border: BOX },
   tn: { font: { bold: true, color: { rgb: '7F3F00' } }, fill: { patternType: 'solid', fgColor: { rgb: 'FFD966' } }, border: BOX },
   ok: { font: { bold: true, color: { rgb: '006100' } }, fill: { patternType: 'solid', fgColor: { rgb: 'C6EFCE' } }, border: BOX },
+  /** v254: a Korber roll chosen by hand (Swatch Cutting Roll) — green */
+  hand: { font: { color: { rgb: '006100' } }, fill: { patternType: 'solid', fgColor: { rgb: 'C6EFCE' } }, border: BOX },
   cutHead: { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { patternType: 'solid', fgColor: { rgb: 'C00000' } }, border: BOX },
   key: { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { patternType: 'solid', fgColor: { rgb: '808000' } }, border: BOX },
   match: { fill: { patternType: 'solid', fgColor: { rgb: 'C9C900' } }, border: { top: { style: 'thin', color: { rgb: 'FFFF00' } }, bottom: { style: 'thin', color: { rgb: 'FFFF00' } }, left: { style: 'thin', color: { rgb: 'FFFF00' } }, right: { style: 'thin', color: { rgb: 'FFFF00' } } } },
@@ -523,7 +532,7 @@ export function packingListWorkbook(h: PickHistory, opts: { korberSheet?: boolea
       [null, null],
       [],
     ];
-    const qtyRanges: string[] = []; const headRows: number[] = []; const rollRows: number[] = []; const sapRows: number[] = []; const cutRows: number[] = []; const badRows: number[] = []; const tnRows: number[] = []; const sapTnRows: number[] = []; const vbBad: number[] = [];
+    const qtyRanges: string[] = []; const headRows: number[] = []; const rollRows: number[] = []; const handRows: number[] = []; const sapRows: number[] = []; const cutRows: number[] = []; const badRows: number[] = []; const tnRows: number[] = []; const sapTnRows: number[] = []; const vbBad: number[] = [];
     const groups = new Map<string, Merged[]>();
     for (const m of list) { const g = groups.get(m.e.group); if (g) g.push(m); else groups.set(m.e.group, [m]); }
     for (const g of groups.values()) {
@@ -539,6 +548,7 @@ export function packingListWorkbook(h: PickHistory, opts: { korberSheet?: boolea
         if (hasOff) row.push(m.parts.some((x) => x.r.kind === 'offsite') ? (Array.from(new Set(m.parts.map((x) => String(x.p.qm1 ?? '').trim()).filter(Boolean))).join(', ') || null) : null);
         if (hasTn) { const tns = Array.from(new Set(m.parts.map((x) => tnOf(x.p)?.tn).filter(Boolean))); row.push(tns.length ? `TN · Transfer Request Number ${tns.join(', ')}` : null); if (tns.length) tnRows.push(aoa.length); }
         if (isCut(m.e.p.pallet)) cutRows.push(aoa.length);
+        if (m.parts.some((x) => isHand(x.p))) handRows.push(aoa.length);
         rollRows.push(aoa.length); aoa.push(row);
       }
       qtyRanges.push(`${U.encode_col(QTY_COL)}${first + 1}:${U.encode_col(QTY_COL)}${aoa.length}`);
@@ -616,6 +626,8 @@ export function packingListWorkbook(h: PickHistory, opts: { korberSheet?: boolea
     style('A4', ST.top); style('B4', ST.top);
     for (const r0 of headRows) HEAD.forEach((_, i) => style(U.encode_col(i) + (r0 + 1), i === 4 || i === 8 || i === 9 ? ST.key : ST.head));
     for (const r0 of rollRows) HEAD.forEach((_, i) => style(U.encode_col(i) + (r0 + 1), ST.cell));
+    // v254: a roll chosen by hand (Swatch Cutting Roll): the whole row green (a cut keeps its red Pallet / Actual Qty)
+    for (const r0 of handRows) HEAD.forEach((_, i) => style(U.encode_col(i) + (r0 + 1), ST.hand));
     // a cut roll: its Pallet and Actual Qty (the cut QTY) in red, so it is seen on the floor
     for (const r0 of cutRows) for (const i of [0, QTY_COL]) style(U.encode_col(i) + (r0 + 1), ST.cut);
     for (const r0 of sapRows) for (let i = 0; i < 6; i++) style(U.encode_col(i) + (r0 + 1), ST.match);
@@ -652,6 +664,12 @@ export function packingListWorkbook(h: PickHistory, opts: { korberSheet?: boolea
       for (const e of list) if (!sheetOf.has(e.p.pallet)) sheetOf.set(e.p.pallet, name);
       U.book_append_sheet(wb, plSheet(list, away.map((e) => ({ pallet: e.p.pallet, qty: Number(e.p.qty), sheet: sheetOf.get(e.p.pallet) ?? '' }))), name);
     }
+  }
+  // v254: Swatch Cutting Roll — the Korber rolls chosen by hand, on a sheet of their own (the same format, green); they stay
+  // on their Packing List sheet too
+  {
+    const hand = entries.filter((e) => isHand(e.p));
+    if (hand.length) U.book_append_sheet(wb, plSheet(hand), sheetName('Swatch Cutting Roll'));
   }
   // Cut Roll: every roll that is cut (its pieces add up to less than the roll), KFC and PFC on their own sheets — in the
   // Cut_Roll format (Korber Inventory columns, Actual Qty = the roll in Korber), then the cut QTY and what stays on the shelf
