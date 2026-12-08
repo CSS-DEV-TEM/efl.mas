@@ -295,7 +295,7 @@ const BASE_SCHEMA = [
 ];
 /** per system (each has its own database) */
 const schemaDone = new Set<string>();
-const SCHEMA_V = '51';
+const SCHEMA_V = '52';
 async function ensureSchema(env: Env) {
   const dk = env.DIV || 'active';
   if (schemaDone.has(dk) || !env.DB) return;
@@ -585,6 +585,8 @@ async function ensureSchema(env: Env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`),
   ]);
+  // schema 52 (v256): OpenRouter taken out (v255) — its settings and a saved key are removed
+  await env.DB.prepare("DELETE FROM config WHERE k IN ('ai_provider', 'ai_or_model', 'ai_or_private', 'c_ai_or_key')").run();
   // schema 51 (v254): a Korber roll chosen by hand (a Swatch Cutting Roll on the Packing List)
   try { await env.DB.prepare('ALTER TABLE picks ADD COLUMN hand INTEGER').run(); } catch { /* already there */ }
   // schema 50 (v252): Pick learning — every manual pick with the rolls the pick window offered (to learn how people choose)
@@ -772,7 +774,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 168; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 171; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1534,7 +1536,8 @@ async function handleFollow(env: Env, req: Request) {
     const sc = await scopeOf(env, rid);
     const senv = scopedEnv(env, sc);
     // the ZMMBE UR is as of its upload: what was picked for the SO line since then is no longer UR
-    const zAt = await zBaseAt(env, rid, (await env.DB.prepare("SELECT MAX(uploaded_at) at FROM uploads WHERE src = 'zmmbe' AND rid = ?").bind(sc.stock).first<{ at: string | null }>())?.at ?? '');
+    const zLatest = (await env.DB.prepare("SELECT MAX(uploaded_at) at FROM uploads WHERE src = 'zmmbe' AND rid = ?").bind(sc.stock).first<{ at: string | null }>())?.at ?? '';
+    const zAt = await zBaseAt(env, rid, zLatest);
     const out: Row[] = [];
     for (const { ref: r0, bal: bal0 } of items) {
       const [wk, so, li, item, date] = r0.split('|');
@@ -1545,7 +1548,8 @@ async function handleFollow(env: Env, req: Request) {
         // the balance as a line of that Pick (no picks of its own yet): what to pick = the balance, at most the UR
         const c = await pickCandidates(senv, rid, String(orig.key), `~follow~${r0}`, { so: orig.so, li: orig.li, item: orig.item, qty: bal > 0 ? bal : orig.qty, plant: orig.plant, date: parseRound(rid)!.day });
         const avail = r3(Number(c.matchedAvail) + Number(c.nbAvail));
-        const since = zAt ? Number((await env.DB.prepare("SELECT COALESCE(SUM(qty), 0) q FROM picks WHERE cancelled_at IS NULL AND line LIKE ? || '|%' AND at > ?").bind(String(orig.key), zAt).first<{ q: number }>())?.q ?? 0) : 0;
+        // v256: this Pick's picks since the ZMMBE of its first run; other Picks' picks since the latest ZMMBE upload
+        const since = zAt ? Number((await env.DB.prepare("SELECT COALESCE(SUM(qty), 0) q FROM picks WHERE cancelled_at IS NULL AND line LIKE ?1 || '|%' AND ((week = ?3 AND at > ?2) OR (COALESCE(week, '') <> ?3 AND at > ?4))").bind(String(orig.key), zAt, rid, zLatest || zAt).first<{ q: number }>())?.q ?? 0) : 0;
         const urLeft = Math.max(0, r3(Number(c.ur) - since));
         c.need = r3(Math.min(bal > 0 ? bal : Number(orig.qty), urLeft));
         const rolls = c.rolls.filter((x) => x.available > 1e-9 && (!x.pool || x.suggested)).length + (c.nobarcode || []).filter((m) => !m.done).length;
@@ -2598,7 +2602,10 @@ async function handlePullPlan(env: Env, req: Request) {
     const rs = ptype === 'day' ? plan.filter((r) => r.week === g.period) : plan;
     applyPicks(rs, pa.filter((x) => x.week === g.period));
     const takenAfter = new Map<string, number>();
-    for (const x of pa) { const k = String(x.line).slice(0, String(x.line).lastIndexOf('|')); takenAfter.set(k, r3((takenAfter.get(k) ?? 0) + Number(x.qty_after))); }
+    // v256: this Pick's own picks count from the ZMMBE of its first run (zPk); the picks of OTHER Picks count from the latest
+    // ZMMBE upload (zAt) — that ZMMBE already shows what they took out (SAP moved it to the plant), so it is not taken off twice
+    const paOther = g.zPk && g.zAt && g.zPk !== g.zAt ? await picksAt(g.zAt) : pa;
+    for (const x of [...pa.filter((y) => y.week === g.period), ...paOther.filter((y) => y.week !== g.period)]) { const k = String(x.line).slice(0, String(x.line).lastIndexOf('|')); takenAfter.set(k, r3((takenAfter.get(k) ?? 0) + Number(x.qty_after))); }
     for (const r of rs) {
       const t = takenAfter.get(String(r.key)) ?? 0;
       r.ur_take_key = t;
@@ -3119,7 +3126,8 @@ async function tallyInfo(env: Env, pallet: string, src: Row, used: Map<string, n
       .bind(normId(src.item), normId(src.li)).all<Row>()).results.filter((x) => !plantLocs.has(up(normId(x.sloc))))
       // only an SO of the same SO Plant as the cut roll's SO line (ZMMBE SO Plant; else the Pick's plant)
       .filter((x) => srcPlants.has(sq(x.so_plant)));
-    const zAt = await zBaseAt(E, lrid, (await E.DB.prepare("SELECT MAX(uploaded_at) at FROM uploads WHERE src = 'zmmbe' AND rid IN (?1, '') ORDER BY (rid = ?1) DESC").bind(lrid).first<{ at: string | null }>())?.at ?? '');
+    const zLatest = (await E.DB.prepare("SELECT MAX(uploaded_at) at FROM uploads WHERE src = 'zmmbe' AND rid IN (?1, '') ORDER BY (rid = ?1) DESC").bind(lrid).first<{ at: string | null }>())?.at ?? '';
+    const zAt = await zBaseAt(E, lrid, zLatest);
     // the SO lines the roll was cut for (in the plan): their own UR takes the balance first
     const ownLines = new Set([`${normId(src.so)}|${normId(src.li)}`, ...pp.picks.map((x) => `${normId(x.so)}|${normId(x.li)}`)]);
     for (const key of Array.from(new Set(st.map((x) => String(x.key))))) {
@@ -3131,7 +3139,8 @@ async function tallyInfo(env: Env, pallet: string, src: Row, used: Map<string, n
       // what that SO line already took: since the ZMMBE upload (not in its UR yet), and from these lots
       // what that SO line took since the ZMMBE upload (not out of its UR yet), by SAP batch: a roll counts on its
       // ZROLLMGT batch, a tallied balance on the batch it was tallied to
-      const took = (await E.DB.prepare("SELECT pallet, qty, batch, note FROM picks WHERE substr(line, 1, length(?1) + 1) = ?1 || '|' AND cancelled_at IS NULL AND at > ?2").bind(key, zAt).all<Row>()).results;
+      // v256: this Pick's picks since the ZMMBE of its first run; other Picks' picks since the latest ZMMBE upload
+      const took = (await E.DB.prepare("SELECT pallet, qty, batch, note FROM picks WHERE substr(line, 1, length(?1) + 1) = ?1 || '|' AND cancelled_at IS NULL AND ((week = ?3 AND at > ?2) OR (COALESCE(week, '') <> ?3 AND at > ?4))").bind(key, zAt, lrid, zLatest || zAt).all<Row>()).results;
       const after = r3(took.reduce((t, x) => t + Number(x.qty || 0), 0));
       const usedB = new Map<string, number>();
       for (const x of took) {
@@ -8292,9 +8301,10 @@ async function reconOf(env: Env, rid: string) {
   }
   const batches = Array.from(new Set(stock.filter((x) => Number(x.ur) > 0).map((x) => normId(x.batch)).filter(Boolean)));
   // picks saved after the ZMMBE upload are not out of its UR yet: taken off here, by SO line and batch (as the pick window does)
-  const zAt = await zBaseAt(env, rid, (await env.DB.prepare("SELECT MAX(uploaded_at) at FROM uploads WHERE src = 'zmmbe' AND rid IN (?1, '') ORDER BY (rid = ?1) DESC").bind(rid).first<{ at: string | null }>())?.at ?? '');
+  const zLatest = (await env.DB.prepare("SELECT MAX(uploaded_at) at FROM uploads WHERE src = 'zmmbe' AND rid IN (?1, '') ORDER BY (rid = ?1) DESC").bind(rid).first<{ at: string | null }>())?.at ?? '';
+  const zAt = await zBaseAt(env, rid, zLatest);
   const after = new Map<string, number>(); // item|batch → qty
-  if (zAt) for (const x of (await env.DB.prepare("SELECT p.line, p.item, p.batch, p.qty FROM picks p WHERE p.at > ?1 AND p.cancelled_at IS NULL AND EXISTS (SELECT 1 FROM json_each(?2) j WHERE substr(p.line, 1, length(j.value) + 1) = j.value || '|')").bind(zAt, JSON.stringify(keys)).all<Row>()).results) {
+  if (zAt) for (const x of (await env.DB.prepare("SELECT p.line, p.item, p.batch, p.qty FROM picks p WHERE ((p.week = ?3 AND p.at > ?1) OR (COALESCE(p.week, '') <> ?3 AND p.at > ?4)) AND p.cancelled_at IS NULL AND EXISTS (SELECT 1 FROM json_each(?2) j WHERE substr(p.line, 1, length(j.value) + 1) = j.value || '|')").bind(zAt, JSON.stringify(keys), rid, zLatest || zAt).all<Row>()).results) {
     const k = normId(x.item) + '|' + normId(String(x.batch ?? '').split(',')[0]); after.set(k, r3((after.get(k) ?? 0) + Number(x.qty || 0)));
   }
   const pickedPlan = new Map<string, number>();

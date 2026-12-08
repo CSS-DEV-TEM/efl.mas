@@ -2711,3 +2711,6 @@ table.tbl td, table.mini td { border-color: var(--line); }
 table.mini.lr-w td { white-space: normal; }
 .lr-w td.ok { color: #166534; } .lr-w td.bad { color: #991b1b; }
 table.mini tr.hand td { background: #dcfce7; } .hand-pill { background: #16a34a; color: #fff; font-size: 10px; }
+/* v256: ZMMBE older than the picks */
+.z-stale { border: 1px solid #fcd34d; background: #fffbeb; color: #78350f; border-radius: 12px; padding: 8px 12px; margin: 8px 0; }
+:root[data-theme="dark"] .z-stale { background: #3a2a08; color: #fde68a; border-color: #a16207; }
