@@ -34,6 +34,11 @@ const today = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice
 /** Why a plan line is still pending, in the order the work is done. */
 const PENDING_ORDER = ['On hold', 'Part picked', 'Ready to pull', 'Not in Korber', 'Partial pull', 'Release QI / Block', 'Follow up TN', 'No stock'];
 const PENDING_TONE: Record<string, string> = { 'On hold': 'bad', 'Part picked': 'accent', 'Ready to pull': 'ok', 'Not in Korber': 'warn', 'Partial pull': 'info', 'Release QI / Block': 'warn', 'Follow up TN': 'warn', 'No stock': 'bad' };
+/**
+ * v256: a line whose UR is all taken by picks saved after the ZMMBE this Pick reads (picks of this SO / LI / Item in any
+ * Pick): SAP still had them in UR at that upload. A fresh ZMMBE (after those rolls moved) shows the real UR.
+ */
+const urTakenSince = (l: LineP) => { const u = Number(l.ur) || 0, t = Number(l.ur_take_key) || 0; return u > 1e-9 && t > 1e-9 && Number(avail(l)) <= 1e-9 ? t : 0; };
 function pendingWhy(l: LineP): string {
   if (l.hold) return 'On hold';
   if ((l.picked ?? 0) > 0) return 'Part picked';
@@ -181,6 +186,7 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
     if (t <= 1e-9) {
       // nothing can be picked now: the UR is used up (the rest of the balance has no stock), or no stock at all
       if (pk > 1e-9) return <span className="pill warn" title={`Balance ${fmtQty(bal(l))} — no UR left in ZMMBE for it`}>{part}no UR for the rest</span>;
+      if (urTakenSince(l)) return <span className="pill warn" title={`ZMMBE UR ${fmtQty(Number(l.ur))} − ${fmtQty(urTakenSince(l))} picked for this SO / LI / Item (any Pick) since this Pick's ZMMBE upload = 0. If those rolls have left the warehouse, upload a fresh ZMMBE to this Pick.`}>No UR left · picked since ZMMBE</span>;
       return <span className={`pill ${PENDING_TONE[pendingWhy(l)] || 'mute'}`}>{pendingWhy(l)}</span>;
     }
     const sc = scan[l.id];
@@ -611,6 +617,17 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
             {importOpen && <ImportPLDialog week={week} label={label || week} toast={toast} onClose={(changed) => { setImportOpen(false); if (changed) { reload(); setHistKey((k) => k + 1); } }} />}
           </div>
         </div>
+        {(() => {
+          // v256: lines with ZMMBE UR whose UR is all taken by picks saved since this Pick's ZMMBE upload
+          const z = rows.filter((l) => !l.hold && !isDone(l) && bal(l) > 1e-9 && urTakenSince(l));
+          return z.length ? (
+            <div className="z-stale small" role="status">
+              <b>⚠ {z.length} line{z.length === 1 ? '' : 's'} show{z.length === 1 ? 's' : ''} no UR only because of picks made since this Pick&apos;s ZMMBE upload</b>
+              {' '}(e.g. {z[0].so} / {z[0].li}: UR {fmtQty(Number(z[0].ur))} − {fmtQty(urTakenSince(z[0]))} picked since). If those rolls have already left the warehouse, upload a <b>fresh ZMMBE</b> to this Pick (Uploads → ZMMBE) — the UR then comes back.
+              <div lang="si">ZMMBE එක upload කළාට පස්සේ කරපු picks නිසා UR 0 වෙලා. ඒ rolls දැනටමත් ගිහින් නම් මේ Pick එකට අලුත් ZMMBE එකක් upload කරන්න.</div>
+            </div>
+          ) : null;
+        })()}
         <div className="pick-tabs" role="tablist" aria-label="Plan → Pick views">
           {([
             ['To pick now', [
@@ -738,7 +755,7 @@ export default function PickWorkspace({ week, rows, canEdit, toast, reload, labe
                     <td>{l.so}</td><td>{l.li}</td><td>{l.item}</td><td>{fmtDate(l.date)}</td><td>{l.plant}</td>
                     <td className="n">{fmtQty(l.qty)}</td>
                     <td className="n">{pk ? <>{fmtQty(pk)} <span className="muted">({l.picked_rolls} roll{l.picked_rolls === 1 ? '' : 's'})</span></> : '–'}</td>
-                    <td className="n"><b>{fmtQty(bal(l))}</b>{sentOf(l) && sentOf(l)!.sent > 1e-9 && <div className="muted small" title="ALRADY SEND (ZMMBE at the plant storage locations) is taken off the balance">sent {fmtQty(sentOf(l)!.sent)}</div>}</td><td className="n">{fmtQty(avail(l))}<TnUr l={l} /></td>
+                    <td className="n"><b>{fmtQty(bal(l))}</b>{sentOf(l) && sentOf(l)!.sent > 1e-9 && <div className="muted small" title="ALRADY SEND (ZMMBE at the plant storage locations) is taken off the balance">sent {fmtQty(sentOf(l)!.sent)}</div>}</td><td className="n">{fmtQty(avail(l))}<TnUr l={l} />{Number(l.ur_take_key) > 1e-9 && <div className="muted small" title="UR (ZMMBE) − what was picked for this SO / LI / Item, in any Pick, since this Pick's ZMMBE upload">UR {fmtQty(Number(l.ur))} − {fmtQty(Number(l.ur_take_key))} picked since</div>}</td>
                     <td className="n">{korberOf(l)}</td>
                     <td>{stateOf(l)}
                       {scope === 'manual' && (scan[l.id]?.why || runWhy[l.id]) && <div className="small run-why"><span className="pill warn">Manual</span> <span className="muted">{scan[l.id]?.why || runWhy[l.id]}</span></div>}
