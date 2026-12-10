@@ -156,12 +156,17 @@ html body {
 /* KPI tiles: a scan light passes, the number arrives out of a blur, in neon */
 .kpi { position: relative; overflow: hidden; border-radius: 16px !important; }
 .kpi::after { content: "" !important; display: block !important; position: absolute; top: 0; left: 0; width: 38%; height: 100%; pointer-events: none;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fx-cyan) 10%, transparent), transparent);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fx-cyan) 6%, transparent), transparent);
   animation: fxScan 4.5s ease-in-out infinite; }
+:root[data-theme="light"] .kpi::after { height: 2px; background: linear-gradient(90deg, transparent, var(--fx-cyan), transparent); opacity: .5; }
 .kpi:nth-child(2)::after { animation-delay: .5s; } .kpi:nth-child(3)::after { animation-delay: 1s; } .kpi:nth-child(4)::after { animation-delay: 1.5s; }
 .kpi:nth-child(5)::after { animation-delay: 2s; } .kpi:nth-child(6)::after { animation-delay: 2.5s; }
-.kpi .v, .kpi b, .gl-pct b, .pk-stats b, .lr-stats b, .dm-num { font-family: var(--fx-head) !important; letter-spacing: .02em; animation: fxNum .7s .15s cubic-bezier(.2, .8, .2, 1) both; }
-.kpi .v { text-shadow: 0 0 16px color-mix(in srgb, currentColor 30%, transparent); }
+/* v262: numbers in a plain, wide-open face (Sora, same-width digits) — Orbitron's 8 / 0 / 6 looked alike at a glance */
+.kpi .v, .kpi b, .gl-pct b, .pk-stats b, .lr-stats b, .dm-num {
+  font-family: var(--fx-text) !important; font-weight: 700 !important; letter-spacing: -.01em !important;
+  font-variant-numeric: tabular-nums lining-nums; font-feature-settings: "tnum" 1, "lnum" 1;
+  text-shadow: none !important; animation: fxNum .5s .1s cubic-bezier(.2, .8, .2, 1) both; }
+:root:not([data-theme="light"]) .kpi .v { text-shadow: 0 0 10px color-mix(in srgb, currentColor 18%, transparent) !important; }
 .kpi .k, .kpi small, .kpi .l { font-family: var(--fx-mono); letter-spacing: .14em; text-transform: uppercase; font-size: 10.5px; }
 .kpi:hover { border-color: color-mix(in srgb, var(--fx-cyan) 55%, transparent) !important; box-shadow: 0 0 26px -10px var(--fx-glow), var(--neu) !important; }
 
