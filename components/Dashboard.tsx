@@ -28,7 +28,7 @@ export interface RoundInfo { id: string; plant: string | null; round: number; li
 interface PullPlan { pickRolls?: { week: string; line: string; pallet: string; qty: number; roll_qty: number | null }[]; weekPlants?: string[]; weekPlant?: string | null; type?: 'week' | 'day'; day?: string | null; days?: { day: string; week: string; lines: number; done: number; qty: number }[]; rounds?: RoundInfo[]; week: string | null; prevWeek?: string | null; rev?: string | null; weeks: WeekInfo[]; rows: Line[]; dispatch?: DispatchSummary; plants?: PlantInfo[]; received?: { period?: string; code: string; received: string | null }[]; releases?: { key: string; qi: number; block: number; by_user: string; at: string; active: boolean }[]; uploads: Upload[]; counts: { src: string; n: number }[]; generatedAt: string; time?: { soliPerHour?: number; lateGraceMin?: number; defaultTarget?: string } }
 
 /** "2026-W42" → "Week 42" */
-const weekLabel = (w: string | null | undefined) => (w ? `Week ${Number(w.slice(-2))}` : '');
+const weekLabel = (w: string | null | undefined) => (!w ? '' : /^\d{4}-W\d{2}$/.test(w) ? `Week ${Number(w.slice(-2))}` : w);
 const weekRange = (w: WeekInfo | undefined) => (w?.start ? `${fmtDate(w.start)} – ${fmtDate(w.end)}` : '');
 
 /** The plan a status belongs to: the week for a week plan, the day for a day plan. */

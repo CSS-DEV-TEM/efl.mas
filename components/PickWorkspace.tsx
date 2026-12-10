@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader, Skeleton } from '@/components/Loader';
 import { ApiError, api, getDiv, getSession, isBossRole } from '@/lib/api';
+import { mailCards } from '@/lib/simplecard';
 import CompleteLine from '@/components/CompleteLine';
 import PlanReport, { type PlanReportRes } from '@/components/PlanReport';
 import { ago, avail, fmt, fmtDate, fmtQty, isDispatched, isDone, need, periodOf, type Line } from '@/lib/calc';
@@ -1977,7 +1978,7 @@ function PickHistoryCard({ canEdit, toast, onChanged, plApi }: { canEdit: boolea
     if (!canEdit || !mk.rids.length) return;
     try {
       const u = workbookBytes(wb); let b = ''; for (let i = 0; i < u.length; i += 0x8000) b += String.fromCharCode(...Array.from(u.subarray(i, i + 0x8000)));
-      const r = await api<{ off?: boolean; dup?: boolean; to?: number }>('/api/inbox/plmail', { method: 'POST', body: { div: getDiv(), rids: mk.rids, name: file, b64: btoa(b), key: mk.key } });
+      const r = await api<{ off?: boolean; dup?: boolean; to?: number }>('/api/inbox/plmail', { method: 'POST', body: { div: getDiv(), rids: mk.rids, name: file, b64: btoa(b), key: mk.key, cards: await mailCards(mk.rids) } });
       if (!r.off && !r.dup && r.to) toast(`📧 Packing List mailed to ${r.to} address${r.to === 1 ? '' : 'es'} (on the next Gmail script run)`);
     } catch { /* an older Worker or no Email auto: the download is what matters */ }
   };

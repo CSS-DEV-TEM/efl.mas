@@ -9,6 +9,7 @@ import { BAL_CATS, catLabel, type BalCat, type RepickData } from '@/lib/repick';
 import PlanFlow from '@/components/PlanFlow';
 import { SOLI_PER_HOUR, fmtTime, plantSummary, timeMinutes, type Bucket, type PlantInfo, type PlantRow, type TimeSetup } from '@/lib/summary';
 import { askConfirm } from '@/lib/ask';
+import { simpleOf } from '@/lib/simplecard';
 
 const q = (n: number) => (Math.abs(n) < 0.0005 ? '' : fmt(n, 2));
 const c = (n: number) => (n ? fmt(n) : '');
@@ -182,20 +183,12 @@ export default function PlantSummary({ rows, plants, received = [], week, day, c
     const q = (x: number) => (Math.abs(x) > 0.0005 ? fmt(x, 2) : '0'), c = (x: number) => fmt(x || 0);
     const ln = (n: number, w = 'line') => `${fmt(n || 0)} ${w}${n === 1 ? '' : 's'}`;
     if (!k) return null;
-    const plan = k.t.qty, ur = k.planUr.v, picked = k.picked.qty, disp = k.t.dispatched + k.rp.closed.dispatched;
+    // v259: the card's figures come from simpleOf() — the Packing List mail carries the same card
+    const f = simpleOf(k);
+    const { plan, ur, picked, disp, toSend, hold, short, re, pct, chips } = f;
     const base = Math.max(plan, 1e-9);
     const pc = (x: number) => `${Math.max(0, Math.min(100, (x / base) * 100))}%`;
     const dOk = Math.min(disp, plan), pOnly = Math.max(0, Math.min(picked, plan) - dOk), urLeft = Math.max(0, Math.min(ur, plan) - dOk - pOnly), noUr = Math.max(0, plan - Math.max(ur, dOk + pOnly));
-    const toSend = k.rp.urBalance, hold = (k.rep?.qi ?? 0) + (k.rep?.block ?? 0), short = k.t.short + k.rp.closed.shortage, re = k.rp.reQty;
-    const pct = ur > 1e-9 ? Math.round((Math.min(disp, ur) / ur) * 100) : 0;
-    const chips: { t: string; c: string; tip: string }[] = [];
-    if (ur > 1e-9 && toSend <= 0.0005) chips.push({ t: 'Done', c: 'ok', tip: 'All the Plan UR is dispatched' });
-    else if (picked > 1e-9) chips.push({ t: 'In progress', c: 'run', tip: 'Picking / dispatching' });
-    else chips.push({ t: 'Not started', c: 'idle', tip: 'Nothing picked yet' });
-    if (k.t.shortLines) chips.push({ t: `UR short · ${k.t.shortLines} line${k.t.shortLines === 1 ? '' : 's'}`, c: 'bad', tip: 'Lines whose QTY is more than the UR in the warehouse' });
-    if (hold > 1e-9) chips.push({ t: 'QI / Block hold', c: 'warn', tip: 'SO stock in QI or Block — picked when released' });
-    if (re > 1e-9 && k.rp.newUr > 1e-9) chips.push({ t: 'Can re-pick', c: 'info', tip: `New UR since the first pick (${fmt(k.rp.newUr, 2)}): Pick all matched again` });
-    if (k.rp.closedN) chips.push({ t: `Completed · ${k.rp.closedN}`, c: 'done', tip: 'Balance completed by hand' });
     return (
       <article key={r.code} className={`ps-card${isTotal ? ' total' : ''}${repick ? ' click' : ''}`} onClick={repick ? () => setFlowRow(r) : isTotal ? undefined : () => onPlant(r.plantCode)} title={repick ? `${isTotal ? 'All plants' : r.name}: how the plan flowed — runs, QI / Block released, dispatch, lines pending` : isTotal ? 'All plants' : `Show ${r.name} lines`}>
         <header>
