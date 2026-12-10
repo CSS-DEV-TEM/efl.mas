@@ -114,10 +114,12 @@ export default function MatchHud({ feed, finished, onClose, onStop }: { feed: Re
   const seg = 360 / STAGES.length;
   return (
     <div className="hud-back" role="dialog" aria-modal="true" aria-label="Pick all matched — live">
-      <div className="hud">
+      {/* v263: the FUTURE look — the layers below only draw (scan line, finish burst); nothing here changes the run */}
+      <div className={`hud${caughtUp ? ' hud-fin' : ''}`}>
+        <div className="hud-fx" aria-hidden><i className="hud-scan" /><i className="hud-burst" /><i className="hud-burst b2" /></div>
         <header className="hud-top">
           <div className="hud-id">
-            <span className="hud-logo" aria-hidden><svg viewBox="0 0 24 24" width="26" height="26"><g stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">{Array.from({ length: 8 }, (_, i) => <line key={i} x1="12" y1="12" x2={12 + 9 * Math.cos((i * Math.PI) / 4)} y2={12 + 9 * Math.sin((i * Math.PI) / 4)} />)}</g></svg></span>
+            <span className="hud-logo hud-orb" aria-hidden><i /><i /><i /><b /></span>
             <div><b>Auto Match</b><small>{start?.label || 'Pick all matched'}</small></div>
           </div>
           <span className={`hud-mode ${caughtUp ? 'fin' : ''}`}><i />{caughtUp ? (end?.stopped ? 'STOPPED' : 'FINISHED') : `AUTOPILOT · ${(start?.kind || 'normal').toUpperCase()}`}</span>
@@ -169,10 +171,15 @@ export default function MatchHud({ feed, finished, onClose, onStop }: { feed: Re
             <svg viewBox="0 0 300 300">
               <defs>
                 <linearGradient id="hudHot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#ffa53a" /><stop offset="1" stopColor="#f2384a" /></linearGradient>
-                <radialGradient id="hudCore"><stop offset="0" stopColor="#2c2d35" /><stop offset="1" stopColor="#17181d" /></radialGradient>
+                <radialGradient id="hudCore"><stop offset="0" stopColor="#0e2233" /><stop offset=".7" stopColor="#07101b" /><stop offset="1" stopColor="#04070d" /></radialGradient>
+                <linearGradient id="hudCyan" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#b8fbff" /><stop offset="1" stopColor="#22d3ee" /></linearGradient>
+                <radialGradient id="hudSweep" cx="150" cy="150" r="116" gradientUnits="userSpaceOnUse"><stop offset=".45" stopColor="#5ff3ff" stopOpacity="0" /><stop offset="1" stopColor="#5ff3ff" stopOpacity=".35" /></radialGradient>
               </defs>
               {/* the outer ring: lines done of all */}
               <circle cx="150" cy="150" r="142" className="hud-ring" />
+              <g className="hud-rot r1"><circle cx="150" cy="150" r="134" /></g>
+              <g className="hud-rot r2"><circle cx="150" cy="150" r="119" /></g>
+              {!caughtUp && <g className="hud-sweep"><path d={arc(150, 150, 56, 116, 0, 46)} /></g>}
               <circle cx="150" cy="150" r="142" className="hud-ring-on" strokeDasharray={`${total ? (shown.length / total) * 892 : 0} 892`} transform="rotate(-90 150 150)" />
               {Array.from({ length: 60 }, (_, k) => { const a = (k * 6 * Math.PI) / 180; return <line key={k} className="hud-tick" x1={150 + 128 * Math.sin(a)} y1={150 - 128 * Math.cos(a)} x2={150 + (k % 5 ? 124 : 120) * Math.sin(a)} y2={150 - (k % 5 ? 124 : 120) * Math.cos(a)} />; })}
               {STAGES.map((s, k) => {
@@ -188,7 +195,9 @@ export default function MatchHud({ feed, finished, onClose, onStop }: { feed: Re
                 );
               })}
               <circle cx="150" cy="150" r="54" fill="url(#hudCore)" className="hud-core" />
-              <g className={`hud-spark ${caughtUp ? '' : 'spin'}`}>{Array.from({ length: 10 }, (_, k) => <line key={k} x1="150" y1="150" x2={150 + 22 * Math.cos((k * Math.PI) / 5)} y2={150 + 22 * Math.sin((k * Math.PI) / 5)} />)}</g>
+              <circle cx="150" cy="150" r="47" className="hud-core-ring" />
+              <text x="150" y="150" textAnchor="middle" className="hud-core-pct">{total ? Math.round((shown.length / total) * 100) : 0}%</text>
+              <text x="150" y="168" textAnchor="middle" className="hud-core-sub">{caughtUp ? 'COMPLETE' : 'LINES'}</text>
             </svg>
             <div className="hud-dial-cap"><b>{STAGES[Math.max(0, stage - 1)]?.k ?? 'READY'}</b><small>{STAGES[Math.max(0, stage - 1)]?.s ?? ''}</small></div>
           </section>
