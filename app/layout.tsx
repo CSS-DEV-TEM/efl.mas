@@ -13,6 +13,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         {/* v148: the theme chosen on this device, set before the first paint (no flash) */}
         <script dangerouslySetInnerHTML={{ __html: "try{var t=localStorage.getItem('mas-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}try{document.documentElement.setAttribute('data-ui',localStorage.getItem('mas-ui-mode')==='advanced'?'advanced':'simple')}catch(e){document.documentElement.setAttribute('data-ui','simple')}" }} />
+        {/* v258: one click only — a double click (or a second click on the same button within 0.7 s) does nothing more.
+            Runs first (window, capture), before the page's own click handlers. A button that must take quick repeat clicks
+            can carry data-multi. */}
+        <script dangerouslySetInnerHTML={{ __html: "(function(){var last=null,t=0;window.addEventListener('click',function(e){var el=e.target&&e.target.closest&&e.target.closest('button,a.btn,[role=button],input[type=submit],input[type=button]');if(!el||el.closest('[data-multi]'))return;var now=Date.now();if(e.detail>1||(el===last&&now-t<700)){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();return;}last=el;t=now;},true);window.addEventListener('dblclick',function(e){var el=e.target&&e.target.closest&&e.target.closest('button,a.btn,[role=button]');if(el&&!el.closest('[data-multi]')){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();}},true);})();" }} />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
         <link
