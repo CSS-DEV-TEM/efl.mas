@@ -5,7 +5,7 @@ export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:878
 /** The Worker version this website needs (see API_VERSION in worker/src/index.ts). */
 export const NEEDS_API = 171;
 /** This website's release (shown in the header and footer; the Worker's API version is shown next to it). */
-export const APP_VERSION = 'v257';
+export const APP_VERSION = 'v258';
 
 export type Role = 'admin' | 'head' | 'editor' | 'viewer';
 /** How each role is called on screen (the "editor" role is a planner's user account). */
@@ -85,10 +85,12 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
  * copy of the answer (parsed separately, so no caller can change another's data).
  */
 const sameGet = new Map<string, Promise<{ status: number; text: string }>>();
+/** v258: the same change sent twice while the first is still on its way (a double click) goes to the server once — both callers get its answer */
+const hash = (t: string) => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + ':' + t.length; };
 async function fetchRaw(path: string, opts: { method?: string; body?: unknown }): Promise<{ status: number; text: string }> {
   const s = getSession();
   const get = !opts.method || opts.method === 'GET';
-  const key = get ? `${getDiv()}|${s?.token ?? ''}|${path}` : '';
+  const key = get ? `${getDiv()}|${s?.token ?? ''}|${path}` : `${opts.method}|${getDiv()}|${s?.token ?? ''}|${path}|${opts.body === undefined ? '' : hash(JSON.stringify(opts.body))}`;
   if (key) { const p = sameGet.get(key); if (p) return p; }
   const run = (async () => {
     let res: Response;
