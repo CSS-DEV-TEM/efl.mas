@@ -774,7 +774,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 171; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 173; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1563,7 +1563,7 @@ async function handleFollow(env: Env, req: Request) {
   const ref = (r: Row) => `${r.week}|${r.key}|${r.date ?? ''}`;
   // picks per plan line (week + line); follow-up lines and their picks per original line
   const followData = async () => {
-    const picks = (await env.DB.prepare(`SELECT week, line, SUM(qty) q, COUNT(*) n, MAX(at) last, MAX(day) day FROM picks WHERE cancelled_at IS NULL GROUP BY week, line`).all<Row>()).results;
+    const picks = (await env.DB.prepare(`SELECT week, line, SUM(qty) q, COUNT(DISTINCT pallet) n, MAX(at) last, MAX(day) day FROM picks WHERE cancelled_at IS NULL GROUP BY week, line`).all<Row>()).results;
     const pk = new Map(picks.map((x) => [`${x.week}|${x.line}`, x]));
     const kids = (await env.DB.prepare('SELECT week, key, date, qty, follow_of FROM plan WHERE follow_of IS NOT NULL').all<Row>()).results;
     return { pk, kids };
@@ -5196,6 +5196,8 @@ const fromOk = (list: string[], from: unknown) => { const e = emailOf(from); ret
 type InboxDiv = 'active' | 'kreeda';
 const inboxEnv = (env: Env, d?: string | null): Env => (d === 'kreeda' && env.DB_KREEDA ? { ...env, DB: env.DB_KREEDA, DIV: 'kreeda' } : { ...env, DB: env.MAIN ?? env.DB, DIV: 'active' });
 type InboxOpts = {
+  /** v259: the Dashboard's Simple plant card of each Pick, as the page worked it out when the Packing List was made */
+  cards?: SimpleCard[];
   stage?: 'check' | 'confirm'; div?: InboxDiv; plant?: string | null; day?: string | null; detected?: { div: InboxDiv; plant: string | null };
   plants?: Partial<Record<InboxDiv, { code: string; name: string | null }[]>>; usedOnly?: boolean;
   kind?: 'normal' | 'offsite'; tally?: boolean; allowOffsite?: boolean; kindDefault?: 'normal' | 'offsite';
@@ -5286,6 +5288,63 @@ const dateIn = (t: string): string | null => {
  * Conformation" mail lists them): Req (1st, 2nd …), Total Qty and Total Rolls picked, JOB ID, Pick ID and the plan's remarks.
  * Read only (the picks, the JOB IDs and the plan as they are).
  */
+/* ---------------------------------------------------------------- v259: the Simple plant card in the Packing List mail
+ * The page sends the card's figures (the same simpleOf() as Dashboard → Summary → Simple); the mail shows them as an
+ * e-mail safe card (tables and inline styles only).
+ */
+type SimpleCard = {
+  rid: string; name: string; uid: string; jobs: string[]; pct: number; chips: { t: string; c: string }[];
+  plan: number; lines: number; ur: number; picked: number; rolls: number; disp: number; dispLines: number;
+  toSend: number; toSendLines: number; short: number; shortLines: number; qi: number; block: number; hold: number; re: number; reLines: number;
+};
+function cleanCards(v: unknown): SimpleCard[] {
+  if (!Array.isArray(v)) return [];
+  const n = (x: unknown) => { const y = Number(x); return Number.isFinite(y) ? Math.round(y * 1000) / 1000 : 0; };
+  const t = (x: unknown, m = 120) => String(x ?? '').slice(0, m);
+  return v.slice(0, 6).filter((c) => c && typeof c === 'object').map((c0) => {
+    const c = c0 as Record<string, unknown>;
+    return { rid: t(c.rid, 80), name: t(c.name), uid: t(c.uid, 40), jobs: (Array.isArray(c.jobs) ? c.jobs : []).slice(0, 10).map((j) => t(j, 40)),
+      pct: Math.max(0, Math.min(100, Math.round(n(c.pct)))), chips: (Array.isArray(c.chips) ? c.chips : []).slice(0, 8).map((x) => ({ t: t((x as { t?: unknown })?.t, 60), c: t((x as { c?: unknown })?.c, 10) })),
+      plan: n(c.plan), lines: n(c.lines), ur: n(c.ur), picked: n(c.picked), rolls: n(c.rolls), disp: n(c.disp), dispLines: n(c.dispLines),
+      toSend: n(c.toSend), toSendLines: n(c.toSendLines), short: n(c.short), shortLines: n(c.shortLines), qi: n(c.qi), block: n(c.block), hold: n(c.hold), re: n(c.re), reLines: n(c.reLines) };
+  });
+}
+const cardNum = (x: number, d = 2) => (Math.abs(x) > 0.0005 ? x.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : '0');
+const cardLn = (x: number, w = 'line') => `${x.toLocaleString('en-US')} ${w}${x === 1 ? '' : 's'}`;
+function cardsText(cs: SimpleCard[]): string {
+  return cs.map((c) => [
+    `Plant summary (Simple) — ${c.name}${c.uid ? ` · Pick ID ${c.uid}` : ''}${c.jobs.length ? ` · JOB ${c.jobs.join(', ')}` : ''}: ${c.pct}% sent · ${c.chips.map((x) => x.t).join(' · ')}`,
+    `  Plan QTY ${cardNum(c.plan)} (${cardLn(c.lines)}) · UR ready ${cardNum(c.ur)} · Picked ${cardNum(c.picked)} (${cardLn(c.rolls, 'roll')}) · Dispatched ${cardNum(c.disp)} (${cardLn(c.dispLines)} done)`,
+    `  To send ${cardNum(c.toSend)} (${cardLn(c.toSendLines)}) · No UR ${cardNum(c.short)} (${cardLn(c.shortLines)}) · On hold ${cardNum(c.hold)} (QI ${cardNum(c.qi)} · Block ${cardNum(c.block)}) · Can re-pick ${cardNum(c.re)} (${cardLn(c.reLines)})`,
+  ].join('\n')).join('\n\n');
+}
+function cardsHtml(cs: SimpleCard[]): string {
+  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const chipC: Record<string, [string, string]> = { ok: ['#e7f8ee', '#137a3b'], run: ['#e8f0fe', '#1a56c4'], idle: ['#f2f4f7', '#555'], bad: ['#fdecec', '#b42318'], warn: ['#fff4e0', '#a15c00'], info: ['#eef4ff', '#3538cd'], done: ['#f0ecfe', '#5b3cc4'] };
+  const fig = (label: string, v: string, sub: string, tone = '') => {
+    const [bg, fg] = tone === 'hot' ? ['#fff7ed', '#c2410c'] : tone === 'bad' ? ['#fef3f2', '#b42318'] : tone === 'warn' ? ['#fffaeb', '#a15c00'] : tone === 'info' ? ['#eef4ff', '#3538cd'] : ['#f8fafc', '#101828'];
+    return `<td style="padding:4px" width="25%"><div style="background:${bg};border:1px solid #e4e7ec;border-radius:8px;padding:8px 10px">`
+      + `<div style="font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:#667085">${esc(label)}</div>`
+      + `<div style="font-size:17px;font-weight:700;color:${fg};margin:2px 0">${esc(v)}</div><div style="font-size:11px;color:#667085">${esc(sub)}</div></div></td>`;
+  };
+  return cs.map((c) => {
+    const base = Math.max(c.plan, 1e-9), pc = (x: number) => Math.max(0, Math.min(100, (x / base) * 100));
+    const dOk = Math.min(c.disp, c.plan), pOnly = Math.max(0, Math.min(c.picked, c.plan) - dOk), urLeft = Math.max(0, Math.min(c.ur, c.plan) - dOk - pOnly), noUr = Math.max(0, c.plan - Math.max(c.ur, dOk + pOnly));
+    const segs = ([[dOk, '#12b76a'], [pOnly, '#2e90fa'], [urLeft, '#98a2b3'], [noUr, '#f04438']] as [number, string][]).map(([x, col]) => [Math.round(pc(x) * 10) / 10, col] as [number, string]).filter(([w]) => w > 0.05);
+    const bar = segs.length ? `<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border-radius:4px;overflow:hidden;margin:8px 0 6px"><tr>${segs.map(([w, col]) => `<td width="${w}%" style="background:${col};height:8px;font-size:0;line-height:0">&nbsp;</td>`).join('')}</tr></table>` : '';
+    const sub = [c.uid ? `Pick ID ${c.uid}` : '', c.jobs.length ? `JOB ${c.jobs.join(', ')}` : ''].filter(Boolean).join(' · ');
+    const chips = c.chips.map((x) => { const [bg, fg] = chipC[x.c] ?? chipC.idle; return `<span style="display:inline-block;background:${bg};color:${fg};border-radius:10px;padding:2px 9px;margin:0 4px 4px 0;font-size:11px;font-weight:600">${esc(x.t)}</span>`; }).join('');
+    return `<div style="margin:12px 0 4px;font-weight:700;color:#222">Plant summary (Simple)</div>`
+      + `<div style="max-width:640px;border:1px solid #d0d5dd;border-radius:10px;padding:12px 14px;font-family:Segoe UI,Arial,sans-serif;margin-bottom:10px">`
+      + `<table width="100%" cellpadding="0" cellspacing="0"><tr><td><div style="font-size:15px;font-weight:700;color:#101828">${esc(c.name)}</div>${sub ? `<div style="font-size:12px;color:#475467;font-family:Consolas,monospace">${esc(sub)}</div>` : ''}</td>`
+      + `<td align="right" style="white-space:nowrap"><span style="font-size:20px;font-weight:700;color:#101828">${c.pct}%</span> <span style="font-size:11px;color:#667085">sent</span></td></tr></table>`
+      + `<div style="margin-top:6px">${chips}</div>${bar}`
+      + `<table width="100%" cellpadding="0" cellspacing="0"><tr>${fig('Plan QTY', cardNum(c.plan), cardLn(c.lines))}${fig('UR ready', cardNum(c.ur), 'Plan UR')}${fig('Picked', cardNum(c.picked), cardLn(c.rolls, 'roll'))}${fig('Dispatched', cardNum(c.disp), `${cardLn(c.dispLines)} done`)}</tr>`
+      + `<tr>${fig('To send', cardNum(c.toSend), cardLn(c.toSendLines), c.toSend > 1e-9 ? 'hot' : '')}${fig('No UR', cardNum(c.short), cardLn(c.shortLines), c.short > 1e-9 ? 'bad' : '')}${fig('On hold (QI · Block)', cardNum(c.hold), `QI ${cardNum(c.qi)} · Block ${cardNum(c.block)}`, c.hold > 1e-9 ? 'warn' : '')}${fig('Can re-pick', cardNum(c.re), cardLn(c.reLines), c.re > 1e-9 ? 'info' : '')}</tr></table>`
+      + `</div>`;
+  }).join('');
+}
+
 async function plantSummary(e: Env, rids: string[]): Promise<{ text: string; html: string; jobs: Map<string, string> } | null> {
   const r0 = rids[0] ?? '';
   const [day, plant] = [r0.slice(0, 10), r0.split('~')[1] ?? ''];
@@ -5295,7 +5354,8 @@ async function plantSummary(e: Env, rids: string[]): Promise<{ text: string; htm
   all = all.sort((a, b) => a.round - b.round);
   const ids = JSON.stringify(all.map((x) => x.rid));
   const [pk, jb, rm] = await Promise.all([
-    e.DB.prepare('SELECT week, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(*) n FROM picks WHERE week IN (SELECT value FROM json_each(?1)) AND cancelled_at IS NULL GROUP BY week').bind(ids).all<Row>(),
+    // v259: rolls as on the Packing List — a pallet picked in pieces (a cut, or for two SO lines) counts once
+    e.DB.prepare('SELECT week, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(DISTINCT pallet) n FROM picks WHERE week IN (SELECT value FROM json_each(?1)) AND cancelled_at IS NULL GROUP BY week').bind(ids).all<Row>(),
     e.DB.prepare('SELECT rid, job_id FROM pick_job WHERE rid IN (SELECT value FROM json_each(?1))').bind(ids).all<Row>(),
     e.DB.prepare("SELECT week, GROUP_CONCAT(DISTINCT TRIM(remarks)) r FROM plan WHERE week IN (SELECT value FROM json_each(?1)) AND TRIM(COALESCE(remarks, '')) <> '' GROUP BY week").bind(ids).all<Row>(),
   ]);
@@ -5578,7 +5638,7 @@ async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div
     if (!day) return { title: 'DAY', text: 'Which day? e.g. DAY 25.11.2026 (add KREEDA for MAS Kreeda).', files: [] };
     const d = divAsked ?? th.div;
     const r = await call(d, `/api/rounds?day=${day}`, handleRounds) as { rounds?: Row[] };
-    const picked = new Map((await inboxEnv(env0, d).DB.prepare("SELECT week, COUNT(DISTINCT so || '|' || li || '|' || item) n, ROUND(SUM(qty), 3) q, COUNT(*) rolls FROM picks WHERE week LIKE ? || '~%' AND cancelled_at IS NULL GROUP BY week").bind(day).all<Row>()).results.map((x) => [String(x.week), x]));
+    const picked = new Map((await inboxEnv(env0, d).DB.prepare("SELECT week, COUNT(DISTINCT so || '|' || li || '|' || item) n, ROUND(SUM(qty), 3) q, COUNT(DISTINCT pallet) rolls FROM picks WHERE week LIKE ? || '~%' AND cancelled_at IS NULL GROUP BY week").bind(day).all<Row>()).results.map((x) => [String(x.week), x]));
     const rs = r.rounds ?? [];
     const lines = rs.map((x) => { const pk = picked.get(String(x.id)); return `  ${x.pick_uid ?? '—'}  ${x.plant ?? ''} Pick ${x.round} · ${x.lines ?? 0} lines · QTY ${x.qty ?? 0} · picked ${pk ? `${pk.n} lines, ${pk.rolls} rolls, QTY ${pk.q}` : 'nothing yet'} · reports: ${(x.reports as string[] | undefined)?.join(', ') || '—'}`; });
     return { title: `Day ${day}`, text: `${SYS(d)} · ${day} — ${rs.length} Pick${rs.length === 1 ? '' : 's'}\n${lines.join('\n') || '  (no Pick that day)'}\n\nReply STATUS PK-… (or PLAN / PICKS / PL PK-…) for one of them.`, files: [] };
@@ -5592,7 +5652,7 @@ async function inboxQuery(env0: Env, text: string, th: { rid: string | null; div
       if (d === 'kreeda' && !env0.DB_KREEDA) continue;
       const db = inboxEnv(env0, d).DB;
       const plan = (await db.prepare('SELECT week, date, plant, so, li, item, qty FROM plan WHERE so = ?1 AND (?2 IS NULL OR li = ?2) ORDER BY date DESC, week DESC LIMIT 60').bind(so, li).all<Row>()).results;
-      const pk = new Map((await db.prepare('SELECT week, li, item, ROUND(SUM(qty), 3) q, COUNT(*) n FROM picks WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND cancelled_at IS NULL GROUP BY week, li, item').bind(so, li).all<Row>()).results.map((x) => [`${x.week}|${x.li}|${x.item}`, x]));
+      const pk = new Map((await db.prepare('SELECT week, li, item, ROUND(SUM(qty), 3) q, COUNT(DISTINCT pallet) n FROM picks WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND cancelled_at IS NULL GROUP BY week, li, item').bind(so, li).all<Row>()).results.map((x) => [`${x.week}|${x.li}|${x.item}`, x]));
       const uids = await ensureUids(inboxEnv(env0, d), plan.map((x) => String(x.week)));
       for (const x of plan) {
         const p = pk.get(`${x.week}|${x.li}|${x.item}`);
@@ -5773,7 +5833,7 @@ async function handleSoHistory(env: Env, req: Request) {
   if (!so) throw new HttpError(400, 'Which SO?');
   const plan = (await env.DB.prepare('SELECT week, date, plant, li, item, ROUND(SUM(qty), 3) qty FROM plan WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND (?3 IS NULL OR item = ?3) AND week <> ?4 GROUP BY week, li, item ORDER BY date DESC, week DESC LIMIT 30')
     .bind(so, li, item, except).all<Row>()).results;
-  const pk = (await env.DB.prepare('SELECT week, li, item, ROUND(SUM(qty), 3) q, COUNT(*) n, MAX(at) last, GROUP_CONCAT(DISTINCT pallet) pallets FROM picks WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND (?3 IS NULL OR item = ?3) AND cancelled_at IS NULL AND COALESCE(week, \'\') <> ?4 GROUP BY week, li, item')
+  const pk = (await env.DB.prepare('SELECT week, li, item, ROUND(SUM(qty), 3) q, COUNT(DISTINCT pallet) n, MAX(at) last, GROUP_CONCAT(DISTINCT pallet) pallets FROM picks WHERE so = ?1 AND (?2 IS NULL OR li = ?2) AND (?3 IS NULL OR item = ?3) AND cancelled_at IS NULL AND COALESCE(week, \'\') <> ?4 GROUP BY week, li, item')
     .bind(so, li, item, except).all<Row>()).results;
   const pmap = new Map(pk.map((x) => [`${x.week}|${x.li}|${x.item}`, x]));
   const weeks = Array.from(new Set([...plan.map((x) => String(x.week)), ...pk.map((x) => String(x.week ?? ''))].filter(Boolean)));
@@ -5992,6 +6052,9 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     const sumOf = new Map<number, { text: string; html: string; jobs: Map<string, string> }>();
     for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
       try { const sm = await plantSummary(inboxEnv(env0, optsOf(m.opts).div ?? 'active'), String(m.rid ?? '').split(',').filter(Boolean)); if (sm) sumOf.set(Number(m.id), sm); } catch { /* the mail goes without it */ }
+      // v259: then the Dashboard's Simple plant card of the Pick(s)
+      const cs = optsOf(m.opts).cards ?? [];
+      if (cs.length) { const sm = sumOf.get(Number(m.id)); sumOf.set(Number(m.id), { text: sm ? `${sm.text}\n\n${cardsText(cs)}` : cardsText(cs), html: `${sm?.html ?? ''}${cardsHtml(cs)}`, jobs: sm?.jobs ?? new Map() }); }
     }
     const sendOf = new Map<number, { to: string[]; subject: string; text: string; html: string }>();
     if (plTo.length) {
@@ -6002,7 +6065,8 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
         const parts: { rid: string; uid: string; lines: number; qty: number; pLines: number; pQty: number; rolls: number }[] = [];
         for (const r of rids) {
           const pl = await e.DB.prepare('SELECT COUNT(*) n, ROUND(COALESCE(SUM(qty), 0), 3) q FROM plan WHERE week = ?').bind(r).first<Row>();
-          const pc = await e.DB.prepare("SELECT COUNT(*) n, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(DISTINCT so || '|' || li || '|' || item) l FROM picks WHERE week = ? AND cancelled_at IS NULL").bind(r).first<Row>();
+          // v259: rolls as on the Packing List (a pallet picked in pieces counts once)
+          const pc = await e.DB.prepare("SELECT COUNT(DISTINCT pallet) n, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(DISTINCT so || '|' || li || '|' || item) l FROM picks WHERE week = ? AND cancelled_at IS NULL").bind(r).first<Row>();
           parts.push({ rid: r, uid: pk.find((x) => x.rid === r)?.pick_id ?? '', lines: Number(pl?.n ?? 0), qty: Number(pl?.q ?? 0), pLines: Number(pc?.l ?? 0), pQty: Number(pc?.q ?? 0), rolls: Number(pc?.n ?? 0) });
         }
         const [day, plant] = [rids[0]?.slice(0, 10) ?? '', rids[0]?.split('~')[1] ?? ''];
@@ -6035,7 +6099,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
         ].join('\n');
         sendOf.set(Number(m.id), {
           to: plTo, subject: `Packing List · ${plant} · ${dd} · ${parts.map((x) => x.uid).join(', ')} (${sys})`, text,
-          html: inboxCard({ status: 'done', div: d, picks: pk, text: (sumOf.get(Number(m.id)) ? text.slice(0, text.lastIndexOf('\n\nPlant summary')) : text).split('\n').slice(2).join('\n'), link, plName: plf ? String(plf.name) : null, files: plf ? [String(plf.name)] : [], table: sumOf.get(Number(m.id))?.html ?? null }),
+          html: inboxCard({ status: 'done', div: d, picks: pk, text: (sumOf.get(Number(m.id)) ? text.slice(0, text.indexOf('\n\nPlant summary')) : text).split('\n').slice(2).join('\n'), link, plName: plf ? String(plf.name) : null, files: plf ? [String(plf.name)] : [], table: sumOf.get(Number(m.id))?.html ?? null }),
         });
       }
     }
@@ -6212,7 +6276,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     }
     const div: InboxDiv = b.div === 'kreeda' ? 'kreeda' : 'active';
     const ins = await env.DB.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, rid, note, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .bind(now(), `pl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, null, s.u, `Packing List · ${rids.join(', ')}`, 'loading', rids.join(','), `Packing List made on Pick & Dispatch by ${s.u}`, JSON.stringify({ div, key, manual: true }), now()).run();
+      .bind(now(), `pl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, null, s.u, `Packing List · ${rids.join(', ')}`, 'loading', rids.join(','), `Packing List made on Pick & Dispatch by ${s.u}`, JSON.stringify({ div, key, manual: true, cards: cleanCards((b as { cards?: unknown }).cards) }), now()).run();
     const id = Number(ins.meta.last_row_id);
     await inboxPut(env, id, { name: String(b.name ?? 'Packing_List.xlsx').slice(0, 150), mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b64: String(b.b64) }, 'pl');
     await d1Retry(() => env.DB.prepare("UPDATE inbox_mail SET status = 'mailpl' WHERE id = ?").bind(id).run());
@@ -6329,6 +6393,9 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     await env.DB.prepare("DELETE FROM inbox_part WHERE file_id IN (SELECT id FROM inbox_file WHERE mail_id = ? AND kind = 'pl')").bind(id).run();
     await env.DB.prepare("DELETE FROM inbox_file WHERE mail_id = ? AND kind = 'pl'").bind(id).run();
     await inboxPut(env, id, { name: b.name, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b64: b.b64 }, 'pl');
+    // v259: the Simple plant card(s) the page sent go with the mail
+    const cards = cleanCards((b as { cards?: unknown }).cards);
+    await env.DB.prepare("UPDATE inbox_mail SET opts = json_set(CASE WHEN json_valid(opts) THEN opts ELSE '{}' END, '$.cards', json(?)) WHERE id = ?").bind(JSON.stringify(cards), id).run();
     const t = m.pl_token || b64url(crypto.getRandomValues(new Uint8Array(18)).buffer as ArrayBuffer).replace(/[^A-Za-z0-9]/g, '');
     await env.DB.prepare("UPDATE inbox_mail SET status = 'done', rid = COALESCE(?, rid), pl_token = ?, note = ?, by_user = ?, upd_at = ?, reply_at = NULL WHERE id = ?").bind(b.rid ? String(b.rid) : null, t, String(b.note ?? '').slice(0, 2000), s.u, now(), id).run();
     return json({ ok: true, link: plLink(await siteOf(env, req), t) });
@@ -8911,6 +8978,8 @@ export default {
       let message = e instanceof Error ? e.message : 'Unexpected error.';
       // v177: D1 busy for a moment (overloaded / queued too long / reset): 503 — the website waits a little and asks again
       if (status === 500 && D1_BUSY.test(message)) { status = 503; message = 'The database is busy for a moment — please try again.'; }
+      // v259: a request body that is not JSON is the caller's mistake (400), not a server error
+      if (status === 500 && e instanceof SyntaxError && req.method !== 'GET' && /JSON/.test(message)) { status = 400; message = 'The request data is not valid (not JSON).'; }
       if (status === 500) console.error(e);
       return new Response(JSON.stringify({ error: message, ...(status === 503 ? { busy: true } : {}) }), { status, headers: { 'Content-Type': 'application/json', ...(status === 503 ? { 'Retry-After': '2' } : {}), ...cors } });
     } finally {

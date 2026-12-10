@@ -12,6 +12,7 @@
  *  5. the Packing List is kept with the mail: the Gmail script replies all with it, and its share link opens it for anyone signed in.
  * A mail with missing reports waits: a reply in the same thread with them (or an upload on the Uploads page) goes on with it.
  */
+import { mailCards } from '@/lib/simplecard';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Shell, { useShell } from '@/components/Shell';
 import PickWorkspace, { type BotJob, type BotRun, type DayPL } from '@/components/PickWorkspace';
@@ -236,7 +237,7 @@ function Inner() {
       }
       const note = `${SYS(div)} · Pick ${targets.join(', ')} · ${kind === 'offsite' ? 'Offsite' : 'Normal'}${kind === 'offsite' ? '' : tally ? ' · tally' : ' · no tally'}: ${picked} line${picked === 1 ? '' : 's'} picked, ${manual} left for manual${pl?.issues ? ` · ${pl.issues} Packing List check${pl.issues === 1 ? '' : 's'} to look at` : ''}${pl?.tallied ? ` · ${pl.tallied} cut roll balance${pl.tallied === 1 ? '' : 's'} tallied` : ''}${perr ? ` · ${perr}` : ''}`;
       if (pl) {
-        const r = await api<{ link: string }>('/api/inbox/pl', { method: 'POST', body: { id: m.id, rid: targets.join(','), name: pl.file, b64: bytesToB64(workbookBytes(pl.wb)), note } });
+        const r = await api<{ link: string }>('/api/inbox/pl', { method: 'POST', body: { id: m.id, rid: targets.join(','), name: pl.file, b64: bytesToB64(workbookBytes(pl.wb)), note, cards: await mailCards(targets) } });
         log(`Packing List ${pl.file} kept — the Gmail script replies with it · ${r.link}`);
       } else { log('Nothing was picked: no Packing List.'); await state('done', `${note} — nothing picked, no Packing List.`, targets.join(',')); }
       // the earlier mails of this thread that waited are done with this one
