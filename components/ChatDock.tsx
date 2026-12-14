@@ -11,6 +11,7 @@ import { stretch } from '@/lib/budget';
 import type { LiveMessage, LiveState } from '@/lib/live';
 import { loadPeople, nameOf, usePeople, type Person } from '@/lib/people';
 import Avatar from './Avatar';
+import { MAX_IN_CALL, startCall } from './CallDock';
 
 type Msg = { id: number; at: string; from: string; to: string; body: string };
 type Unread = { total: number; by: Record<string, number>; last: Record<string, { at: string; from: string; body: string }> };
@@ -29,6 +30,7 @@ export default function ChatDock({ subscribe, live, toast }: { subscribe: (fn: (
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState('');
+  const [pick, setPick] = useState<string[] | null>(null); // v266: choosing people for a group call
   const listRef = useRef<HTMLDivElement>(null);
   const peerRef = useRef<string | null>(null); peerRef.current = open ? peer : null;
   const lastId = useRef(0);
@@ -139,8 +141,34 @@ export default function ChatDock({ subscribe, live, toast }: { subscribe: (fn: (
                 <button type="button" className="chat-back" onClick={() => setPeer(null)} aria-label="Back to people">‹</button>
                 {peer === '*' ? <span className="av room" style={{ width: 36, height: 36 }} aria-hidden>👥</span> : <Avatar src={cur?.avatar} name={cur?.display || peer} size={36} online={cur?.online} />}
                 <div><b>{peer === '*' ? 'Everyone' : cur?.display || peer}</b><small>{peer === '*' ? `${people.length} users` : cur?.online ? 'Online now' : ago(cur?.seen ?? null)}</small></div>
+                {peer !== '*' ? (
+                  <button type="button" className="chat-call" onClick={() => { startCall([peer]); setOpen(false); }} aria-label={`Voice call ${cur?.display || peer}`} title="Voice call">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z" /></svg>
+                  </button>
+                ) : (
+                  <button type="button" className="chat-call wide" onClick={() => setPick(pick ? null : [])} aria-expanded={!!pick} title="Group voice call">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z" /></svg><span>Group call</span>
+                  </button>
+                )}
                 <button type="button" className="chat-x" onClick={() => setOpen(false)} aria-label="Close chat">✕</button>
               </header>
+              {peer === '*' && pick && (
+                <div className="chat-pick">
+                  <small>Choose up to {MAX_IN_CALL - 1} people for a group voice call</small>
+                  <ul>
+                    {people.filter((p) => p.username !== me).sort((a, b) => Number(b.online) - Number(a.online)).map((p) => {
+                      const on = pick.includes(p.username);
+                      return (
+                        <li key={p.username}><label className={on ? 'on' : ''}>
+                          <input type="checkbox" checked={on} disabled={!on && pick.length >= MAX_IN_CALL - 1} onChange={() => setPick(on ? pick.filter((x) => x !== p.username) : [...pick, p.username])} />
+                          <Avatar src={p.avatar} name={p.display || p.username} size={28} online={p.online} /><span>{p.display || p.username}</span>
+                        </label></li>
+                      );
+                    })}
+                  </ul>
+                  <button type="button" className="btn primary sm" disabled={!pick.length} onClick={() => { startCall(pick); setPick(null); setOpen(false); }}>📞 Call {pick.length ? `${pick.length} ${pick.length === 1 ? 'person' : 'people'}` : ''}</button>
+                </div>
+              )}
               <div className="chat-msgs" ref={listRef} role="log" aria-live="polite">
                 {!msgs.length && <p className="chat-empty">No messages yet — say hello 👋</p>}
                 {msgs.map((m, i) => {

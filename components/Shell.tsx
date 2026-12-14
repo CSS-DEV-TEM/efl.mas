@@ -19,6 +19,7 @@ import { applySeason, seasonCached, seasonOf, type Season } from '@/lib/season';
 import SeasonScene from '@/components/SeasonScene';
 import NotifyBell from '@/components/NotifyBell';
 import ChatDock from '@/components/ChatDock';
+import CallDock from '@/components/CallDock';
 import Avatar from '@/components/Avatar';
 import { applyWall, cachedProfile, loadProfile, useProfile } from '@/lib/people';
 
@@ -282,6 +283,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
               {season && <span className="season-chip adv-only" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
               {user && !guest && <NotifyBell subscribe={subscribe} toast={toast} />}
               {user && !guest && <ChatDock subscribe={subscribe} live={state} toast={toast} />}
+              {user && !guest && <CallDock subscribe={subscribe} live={state} toast={toast} />}
               <CommandSearch items={nav} />
               <div className="bar-right">
                 {!guest && user.role !== 'viewer' && <Link className="btn primary sm new-btn" href="/upload/"><Icon d={ICON.plus} size={16} />Upload</Link>}
