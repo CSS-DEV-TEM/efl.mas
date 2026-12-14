@@ -774,7 +774,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 173; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 174; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1417,7 +1417,7 @@ async function cached<T>(env: Env, k: string, make: () => Promise<T>): Promise<T
  * Never in a backup: the users and their passwords, the login key and the database link (config).
  */
 // the original Excel files are not in a backup (they are big; the reports' data is)
-const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part', 'inbox_mail', 'inbox_file', 'inbox_part', 'send_conf', 'send_file', 'send_part']);
+const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'user_profile', 'user_wall', 'chat_msg', 'chat_read', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part', 'inbox_mail', 'inbox_file', 'inbox_part', 'send_conf', 'send_file', 'send_part']);
 const CONFIG_SECRET = "k IN ('jwt_secret', 'database_url', 'schema_v', 'rev', 'unlock_pw', 'maint', 'maint_pw', 'inbox_key') OR k LIKE 'c\\_%' ESCAPE '\\'";
 async function backupTables(env: Env) {
   const t = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' ORDER BY name").all<{ name: string }>()).results;
@@ -5105,7 +5105,7 @@ const rcache = new Map<string, { w: string; at: number; body: string }>();
 /** the answers being worked out now (key → when it started) */
 const rflight = new Map<string, number>();
 /** tables whose writes are not data: kept results, who is online, who read the notices */
-const WSKIP = new Set(['cand_cache', 'presence', 'notify_read']);
+const WSKIP = new Set(['cand_cache', 'presence', 'notify_read', 'user_profile', 'user_wall', 'chat_msg', 'chat_read']);
 async function wrevOf(db: D1Database): Promise<string> {
   try { return (await db.prepare("SELECT v FROM config WHERE k = 'wrev'").first<{ v: string }>())?.v ?? '0'; } catch { return '0'; }
 }
@@ -6041,9 +6041,9 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/outbox' && req.method === 'GET') {
     await inboxKeyOk(env, req);
     // v233: 'confirm' = the plan report goes to everyone on the mail (reply all) with the Pick ID; Pick all matched waits for an OK
-    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.from_addr, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer', 'mailpl') ORDER BY m.id LIMIT 20").all<Row>()).results;
+    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.from_addr, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer', 'mailpl', 'compose') ORDER BY m.id LIMIT 20").all<Row>()).results;
     const ids = rows.map((m) => Number(m.id));
-    const files = ids.length ? (await env.DB.prepare("SELECT id, mail_id, name, kind FROM inbox_file WHERE kind IN ('pl', 'rep', 'ans') AND mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id").bind(JSON.stringify(ids)).all<Row>()).results : [];
+    const files = ids.length ? (await env.DB.prepare("SELECT id, mail_id, name, kind FROM inbox_file WHERE kind IN ('pl', 'rep', 'ans', 'cmp') AND mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id").bind(JSON.stringify(ids)).all<Row>()).results : [];
     const picksOf = await inboxPicks(env0, rows);
     const site = await siteOf(env, req);
     // v242: a Packing List made by Email auto also goes to the addresses saved in Settings (a separate mail, with a summary)
@@ -6103,8 +6103,13 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
         });
       }
     }
+    // v265: a mail written in the system (Profile → Mail): the script sends it as it is, with its files
+    for (const m of rows.filter((x) => x.status === 'compose')) {
+      const o = optsOf(m.opts) as { to?: string[]; subject?: string; text?: string; html?: string };
+      if (o.to?.length) sendOf.set(Number(m.id), { to: o.to, subject: String(o.subject ?? m.subject ?? ''), text: String(o.text ?? ''), html: String(o.html ?? '') });
+    }
     return json({ mails: rows.map((m) => {
-      const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' || m.status === 'mailpl' ? 'pl' : m.status === 'answer' ? 'ans' : '';
+      const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' || m.status === 'mailpl' ? 'pl' : m.status === 'answer' ? 'ans' : m.status === 'compose' ? 'cmp' : '';
       const att = files.filter((f) => f.mail_id === m.id && f.kind === kind).map((f) => ({ id: f.id, name: f.name }));
       const pl = m.status === 'done' ? att.slice(-1) : att;
       const picks = picksOf(m);
@@ -6235,7 +6240,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   }
   if (p === '/api/inbox/pldata' && req.method === 'GET') {
     await inboxKeyOk(env, req);
-    const f = await env.DB.prepare("SELECT id, name, mime FROM inbox_file WHERE id = ? AND kind IN ('pl', 'rep', 'ans')").bind(Number(url.searchParams.get('id'))).first<{ id: number; name: string; mime: string }>();
+    const f = await env.DB.prepare("SELECT id, name, mime FROM inbox_file WHERE id = ? AND kind IN ('pl', 'rep', 'ans', 'cmp')").bind(Number(url.searchParams.get('id'))).first<{ id: number; name: string; mime: string }>();
     if (!f) throw new HttpError(404, 'No such file.');
     return json({ name: f.name, mime: f.mime, b64: await inboxB64(env, f.id) });
   }
@@ -6334,7 +6339,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   // ---- the Email auto page (Editor)
   const s = await requireUser(env, req, req.method === 'GET' ? 'viewer' : 'editor');
   if (p === '/api/inbox' && req.method === 'GET') {
-    const mails = (await env.DB.prepare('SELECT id, at, thread_id, from_addr, subject, status, rid, note, pl_token, reply_at, by_user, upd_at, opts FROM inbox_mail ORDER BY id DESC LIMIT 60').all<Row>()).results;
+    const mails = (await env.DB.prepare("SELECT id, at, thread_id, from_addr, subject, status, rid, note, pl_token, reply_at, by_user, upd_at, opts FROM inbox_mail WHERE msg_id IS NULL OR msg_id NOT LIKE 'cmp-%' ORDER BY id DESC LIMIT 60").all<Row>()).results;
     const ids = mails.map((m) => Number(m.id));
     const files = ids.length ? (await env.DB.prepare('SELECT id, mail_id, name, mime, size, parts, kind FROM inbox_file WHERE mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id').bind(JSON.stringify(ids)).all<Row>()).results : [];
     const key = await env.DB.prepare("SELECT 1 FROM config WHERE k = 'inbox_key'").first();
@@ -8163,6 +8168,212 @@ async function handleMaint(env: Env, req: Request) {
   return json(maintPublic(m));
 }
 
+
+/* ================================================================================================ v265 · people
+ * Profile (name, job title, photo, password), wallpaper, who is online, chat (Everyone room + 1:1) and mail written in the
+ * system. All kept in the main (users) database, so MAS Active and MAS Kreeda share them. Never in a backup (BACKUP_SKIP),
+ * never "data" for the kept answers (WSKIP). A chat message wakes the other tabs through the realtime hub of both systems
+ * (only who wrote to whom — the text is read with a sign-in); the mail goes out through the Gmail script of Email auto
+ * (outbox, status 'compose'), from the Gmail account that runs it.
+ */
+const SOC_IMG = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const WALLS = ['grid', 'aurora', 'nebula', 'circuit', 'ocean', 'sunset', 'plain', 'img'];
+let socReady = false;
+async function socSchema(env: Env) {
+  if (socReady) return;
+  const U = udb(env);
+  await U.batch([
+    U.prepare('CREATE TABLE IF NOT EXISTS user_profile (username TEXT PRIMARY KEY, display TEXT, title TEXT, avatar TEXT, wall TEXT, wall_dim REAL, wall_at TEXT, upd_at TEXT)'),
+    U.prepare('CREATE TABLE IF NOT EXISTS user_wall (username TEXT PRIMARY KEY, img TEXT NOT NULL, at TEXT NOT NULL)'),
+    U.prepare('CREATE TABLE IF NOT EXISTS chat_msg (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, from_u TEXT NOT NULL, to_u TEXT NOT NULL, body TEXT NOT NULL)'),
+    U.prepare('CREATE INDEX IF NOT EXISTS chat_to ON chat_msg(to_u, id)'),
+    U.prepare('CREATE INDEX IF NOT EXISTS chat_from ON chat_msg(from_u, id)'),
+    U.prepare('CREATE TABLE IF NOT EXISTS chat_read (username TEXT NOT NULL, peer TEXT NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (username, peer))'),
+    U.prepare('CREATE TABLE IF NOT EXISTS presence (tab TEXT PRIMARY KEY, username TEXT NOT NULL, div TEXT, at INTEGER NOT NULL)'),
+  ]);
+  socReady = true;
+}
+/** wake the open tabs of both systems (chat is shared) */
+async function socPush(env: Env, msg: Record<string, unknown>) {
+  if (!env.HUB) return;
+  for (const name of ['main', 'kreeda']) {
+    try { await env.HUB.get(env.HUB.idFromName(name)).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ ...msg, at: now() }) }); } catch { /* the other tabs ask again */ }
+  }
+}
+const escHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+async function handleSocial(env: Env, req: Request, p: string, url: URL): Promise<Response> {
+  const s = await requireUser(env, req);
+  if (s.app === 'portal') throw new HttpError(403, 'Profiles, chat and mail are in the main system only.');
+  await socSchema(env);
+  const U = udb(env);
+  const me = s.u;
+  const body = async <T>() => (req.method === 'GET' ? {} : ((await req.json().catch(() => ({}))) as T)) as T;
+
+  // ---- my profile
+  if (p === '/api/profile' && req.method === 'GET') {
+    const r = await U.prepare('SELECT display, title, avatar, wall, wall_dim, wall_at FROM user_profile WHERE username = ?').bind(me).first<Row>();
+    return json({ profile: { username: me, role: s.role, display: r?.display ?? null, title: r?.title ?? null, avatar: r?.avatar ?? null, wall: r?.wall ?? 'grid', wallDim: r?.wall_dim ?? 0.55, wallAt: r?.wall_at ?? null } });
+  }
+  if (p === '/api/profile' && req.method === 'POST') {
+    const b = await body<{ display?: string | null; title?: string | null; avatar?: string | null; wall?: string; wallDim?: number; wallImg?: string | null }>();
+    const cur = await U.prepare('SELECT display, title, avatar, wall, wall_dim, wall_at FROM user_profile WHERE username = ?').bind(me).first<Row>();
+    const clean = (v: unknown, n: number) => (v === null ? null : String(v ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n) || null);
+    const display = b.display !== undefined ? clean(b.display, 60) : (cur?.display as string | null) ?? null;
+    const title = b.title !== undefined ? clean(b.title, 80) : (cur?.title as string | null) ?? null;
+    let avatar = (cur?.avatar as string | null) ?? null;
+    if (b.avatar !== undefined) {
+      if (b.avatar === null || b.avatar === '') avatar = null;
+      else { if (!SOC_IMG.test(b.avatar) || b.avatar.length > 220_000) throw new HttpError(400, 'The photo must be a PNG, JPEG or WebP image under 160 KB (the page makes it small for you).'); avatar = b.avatar; }
+    }
+    let wall = (cur?.wall as string | null) ?? 'grid';
+    let wallAt = (cur?.wall_at as string | null) ?? null;
+    if (b.wallImg !== undefined && b.wallImg !== null) {
+      if (!SOC_IMG.test(b.wallImg) || b.wallImg.length > 1_400_000) throw new HttpError(400, 'The wallpaper must be a PNG, JPEG or WebP image under 1 MB (the page makes it smaller for you).');
+      wallAt = now();
+      await U.prepare('INSERT INTO user_wall (username, img, at) VALUES (?,?,?) ON CONFLICT(username) DO UPDATE SET img = excluded.img, at = excluded.at').bind(me, b.wallImg, wallAt).run();
+      wall = 'img';
+    }
+    if (b.wall !== undefined) {
+      if (!WALLS.includes(String(b.wall))) throw new HttpError(400, 'Unknown wallpaper.');
+      if (b.wall === 'img' && !(await U.prepare('SELECT 1 FROM user_wall WHERE username = ?').bind(me).first())) throw new HttpError(400, 'Choose a picture for the wallpaper first.');
+      wall = String(b.wall);
+    }
+    const dim = b.wallDim !== undefined ? Math.max(0, Math.min(0.9, Number(b.wallDim) || 0)) : Number(cur?.wall_dim ?? 0.55);
+    await U.prepare(`INSERT INTO user_profile (username, display, title, avatar, wall, wall_dim, wall_at, upd_at) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(username) DO UPDATE SET display = excluded.display, title = excluded.title, avatar = excluded.avatar, wall = excluded.wall, wall_dim = excluded.wall_dim, wall_at = excluded.wall_at, upd_at = excluded.upd_at`)
+      .bind(me, display, title, avatar, wall, dim, wallAt, now()).run();
+    if (b.avatar !== undefined || b.display !== undefined) await socPush(env, { type: 'people', by: me });
+    return json({ ok: true, profile: { username: me, role: s.role, display, title, avatar, wall, wallDim: dim, wallAt } });
+  }
+  if (p === '/api/profile/wall' && req.method === 'GET') {
+    const r = await U.prepare('SELECT img, at FROM user_wall WHERE username = ?').bind(me).first<{ img: string; at: string }>();
+    return json({ img: r?.img ?? null, at: r?.at ?? null });
+  }
+  if (p === '/api/profile/password' && req.method === 'POST') {
+    const b = await body<{ current?: string; next?: string }>();
+    const u = await U.prepare('SELECT pass_hash, salt FROM users WHERE username = ?').bind(me).first<{ pass_hash: string; salt: string }>();
+    if (!u) throw new HttpError(404, 'No such user.');
+    if (!b.current || !safeEqual((await hashPassword(b.current, u.salt)).hash, u.pass_hash)) throw new HttpError(400, 'The current password is not right.');
+    const nx = String(b.next ?? '');
+    if (nx.length < 6) throw new HttpError(400, 'The new password must be at least 6 characters.');
+    if (nx.length > 128) throw new HttpError(400, 'The new password is too long.');
+    if (nx === b.current) throw new HttpError(400, 'The new password is the same as the current one.');
+    const h = await hashPassword(nx);
+    await U.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE username = ?').bind(h.hash, h.salt, me).run();
+    try { await logActivity({ ...env, DB: U }, me, 'password', 'Changed own password'); } catch { /* no activity table yet */ }
+    return json({ ok: true });
+  }
+
+  // ---- everyone: name, photo, online now
+  if (p === '/api/people' && req.method === 'GET') {
+    const nowMs = Date.now();
+    const rows = (await U.prepare(`SELECT u.username, u.role, p.display, p.title, p.avatar,
+        (SELECT MAX(at) FROM presence x WHERE x.username = u.username) seen
+      FROM users u LEFT JOIN user_profile p ON p.username = u.username ORDER BY u.username`).all<Row>()).results;
+    return json({ me, people: rows.map((r) => ({ username: r.username, role: r.role, display: r.display ?? null, title: r.title ?? null, avatar: r.avatar ?? null,
+      online: r.seen ? nowMs - Number(r.seen) < 150000 : false, seen: r.seen ? new Date(Number(r.seen)).toISOString() : null })) });
+  }
+
+  // ---- chat: '*' = the Everyone room, else a username (1:1)
+  const peerOk = async (peer: string) => {
+    if (peer === '*') return true;
+    if (peer === me) throw new HttpError(400, 'Choose someone else to chat with.');
+    if (!(await U.prepare('SELECT 1 FROM users WHERE username = ?').bind(peer).first())) throw new HttpError(404, 'No such user.');
+    return true;
+  };
+  if (p === '/api/chat' && req.method === 'GET') {
+    const peer = String(url.searchParams.get('with') ?? '*').toLowerCase().slice(0, 40);
+    await peerOk(peer);
+    const after = Math.max(0, Number(url.searchParams.get('after') ?? 0) || 0);
+    const q = peer === '*'
+      ? U.prepare("SELECT id, at, from_u, to_u, body FROM chat_msg WHERE to_u = '*' AND id > ? ORDER BY id DESC LIMIT 120").bind(after)
+      : U.prepare('SELECT id, at, from_u, to_u, body FROM chat_msg WHERE ((from_u = ?1 AND to_u = ?2) OR (from_u = ?2 AND to_u = ?1)) AND id > ?3 ORDER BY id DESC LIMIT 120').bind(me, peer, after);
+    const msgs = (await q.all<Row>()).results.reverse();
+    const last = msgs.length ? Number(msgs[msgs.length - 1].id) : 0;
+    if (last) await U.prepare('INSERT INTO chat_read (username, peer, last_id) VALUES (?,?,?) ON CONFLICT(username, peer) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)').bind(me, peer, last).run();
+    // when the other one last read this chat (✓✓ on my messages)
+    const seen = peer === '*' ? 0 : Number((await U.prepare('SELECT last_id FROM chat_read WHERE username = ? AND peer = ?').bind(peer, me).first<{ last_id: number }>())?.last_id ?? 0);
+    return json({ peer, msgs: msgs.map((m) => ({ id: m.id, at: m.at, from: m.from_u, to: m.to_u, body: m.body })), seen });
+  }
+  if (p === '/api/chat' && req.method === 'POST') {
+    const b = await body<{ to?: string; body?: string }>();
+    const peer = String(b.to ?? '').toLowerCase().slice(0, 40);
+    await peerOk(peer);
+    const text = String(b.body ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, 2000);
+    if (!text) throw new HttpError(400, 'Type a message.');
+    // a little brake: at most 30 messages a minute from one user
+    const recent = Number((await U.prepare('SELECT COUNT(*) n FROM chat_msg WHERE from_u = ? AND at > ?').bind(me, new Date(Date.now() - 60e3).toISOString()).first<{ n: number }>())?.n ?? 0);
+    if (recent >= 30) throw new HttpError(429, 'Too many messages in a minute — wait a moment.');
+    const r = await U.prepare('INSERT INTO chat_msg (at, from_u, to_u, body) VALUES (?,?,?,?)').bind(now(), me, peer, text).run();
+    const id = Number(r.meta.last_row_id);
+    await U.prepare('INSERT INTO chat_read (username, peer, last_id) VALUES (?,?,?) ON CONFLICT(username, peer) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)').bind(me, peer, id).run();
+    if (Math.random() < 0.02) await U.prepare('DELETE FROM chat_msg WHERE at < ?').bind(new Date(Date.now() - 180 * 86400e3).toISOString()).run(); // 6 months kept
+    await socPush(env, { type: 'chat', id, from: me, to: peer });
+    return json({ ok: true, msg: { id, at: now(), from: me, to: peer, body: text } });
+  }
+  if (p === '/api/chat/unread' && req.method === 'GET') {
+    const rows = (await U.prepare(`SELECT CASE WHEN m.to_u = '*' THEN '*' ELSE m.from_u END peer, COUNT(*) n, MAX(m.id) last
+      FROM chat_msg m LEFT JOIN chat_read r ON r.username = ?1 AND r.peer = (CASE WHEN m.to_u = '*' THEN '*' ELSE m.from_u END)
+      WHERE (m.to_u = ?1 OR m.to_u = '*') AND m.from_u <> ?1 AND m.id > COALESCE(r.last_id, 0) GROUP BY 1`).bind(me).all<Row>()).results;
+    const by: Record<string, number> = {};
+    for (const r of rows) by[String(r.peer)] = Number(r.n);
+    // the last message of each chat I am in (the list shows it)
+    const lastRows = (await U.prepare(`SELECT peer, MAX(id) id FROM (SELECT CASE WHEN to_u = '*' THEN '*' WHEN from_u = ?1 THEN to_u ELSE from_u END peer, id
+      FROM chat_msg WHERE to_u = '*' OR from_u = ?1 OR to_u = ?1) GROUP BY peer`).bind(me).all<Row>()).results;
+    const ids = lastRows.map((r) => Number(r.id));
+    const lastMsgs = ids.length ? (await U.prepare('SELECT id, at, from_u, body FROM chat_msg WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all<Row>()).results : [];
+    const last: Record<string, { at: string; from: string; body: string }> = {};
+    for (const r of lastRows) { const m = lastMsgs.find((x) => Number(x.id) === Number(r.id)); if (m) last[String(r.peer)] = { at: String(m.at), from: String(m.from_u), body: String(m.body).slice(0, 80) }; }
+    return json({ total: Object.values(by).reduce((a, n) => a + n, 0), by, last });
+  }
+
+  // ---- mail written in the system (sent by the Gmail script of Email auto)
+  if (p === '/api/mail/send' && req.method === 'POST') {
+    if (s.role === 'viewer') throw new HttpError(403, 'Sending mail needs editor access.');
+    const b = await body<{ to?: string[] | string; subject?: string; body?: string; files?: { name?: string; mime?: string; b64?: string }[] }>();
+    const to = Array.from(new Set((Array.isArray(b.to) ? b.to : String(b.to ?? '').split(/[,;\s]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean)));
+    if (!to.length) throw new HttpError(400, 'Add at least one address.');
+    if (to.length > 20) throw new HttpError(400, 'At most 20 addresses in one mail.');
+    const bad = to.filter((x) => !/^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i.test(x));
+    if (bad.length) throw new HttpError(400, `Not an e-mail address: ${bad.join(', ')}`);
+    const subject = String(b.subject ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+    if (!subject) throw new HttpError(400, 'Write a subject.');
+    const text = String(b.body ?? '').replace(/\r\n?/g, '\n').slice(0, 20000);
+    if (!text.trim()) throw new HttpError(400, 'Write the message.');
+    const files = (b.files ?? []).slice(0, 5);
+    const total = files.reduce((a, f) => a + String(f.b64 ?? '').length, 0);
+    if (total > 10_000_000) throw new HttpError(400, 'The files are too big — at most about 7 MB in all.');
+    const prof = await U.prepare('SELECT display, title FROM user_profile WHERE username = ?').bind(me).first<Row>();
+    const who = `${prof?.display ? `${prof.display} (${me})` : me}${prof?.title ? ` · ${prof.title}` : ''}`;
+    const sent = (await U.prepare("SELECT COUNT(*) n FROM inbox_mail WHERE status = 'compose' AND from_addr = ? AND at > ?").bind(me, new Date(Date.now() - 3600e3).toISOString()).first<{ n: number }>())?.n ?? 0;
+    if (Number(sent) >= 30) throw new HttpError(429, 'At most 30 mails an hour from one user.');
+    const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1f2933;line-height:1.55">${escHtml(text).replace(/\n/g, '<br>')}</div>`
+      + `<div style="margin-top:18px;padding-top:10px;border-top:1px solid #e4e7ec;font-family:Segoe UI,Arial,sans-serif;font-size:12px;color:#667085">Sent from MAS Automate Pick by ${escHtml(who)}</div>`;
+    const opts = { compose: true, to, subject, text: `${text}\n\n— Sent from MAS Automate Pick by ${who}`, html, by: me };
+    const M = { ...env, DB: U };
+    const ins = await U.prepare('INSERT INTO inbox_mail (at, msg_id, thread_id, from_addr, subject, status, note, opts, upd_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(now(), `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, null, me, subject, 'loading', `Mail to ${to.join(', ')}`, JSON.stringify(opts), now()).run();
+    const id = Number(ins.meta.last_row_id);
+    for (const f of files) await inboxPut(M, id, { name: String(f.name ?? 'file').slice(0, 150), mime: f.mime, b64: f.b64 }, 'cmp');
+    await d1Retry(() => U.prepare("UPDATE inbox_mail SET status = 'compose' WHERE id = ?").bind(id).run());
+    try { await logActivity(M, me, 'mail', `Mail “${subject}” to ${to.join(', ')}${files.length ? ` · ${files.length} file(s)` : ''}`); } catch { /* no activity table */ }
+    return json({ ok: true, id });
+  }
+  if (p === '/api/mail/sent' && req.method === 'GET') {
+    const all = s.role === 'admin' && url.searchParams.get('all') === '1';
+    const rows = (await (all
+      ? U.prepare("SELECT id, at, from_addr, subject, reply_at, opts FROM inbox_mail WHERE status IN ('compose', 'loading') AND msg_id LIKE 'cmp-%' ORDER BY id DESC LIMIT 60")
+      : U.prepare("SELECT id, at, from_addr, subject, reply_at, opts FROM inbox_mail WHERE status IN ('compose', 'loading') AND msg_id LIKE 'cmp-%' AND from_addr = ? ORDER BY id DESC LIMIT 60").bind(me)).all<Row>()).results;
+    const ids = rows.map((r) => Number(r.id));
+    const fs = ids.length ? (await U.prepare("SELECT mail_id, name, size FROM inbox_file WHERE kind = 'cmp' AND mail_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).all<Row>()).results : [];
+    const script = (await U.prepare("SELECT MAX(reply_at) at FROM inbox_mail WHERE reply_at IS NOT NULL").first<{ at: string | null }>())?.at ?? null;
+    return json({ script, mails: rows.map((r) => { let o: { to?: string[]; text?: string } = {}; try { o = JSON.parse(String(r.opts ?? '{}')); } catch { o = {}; }
+      return { id: r.id, at: r.at, by: r.from_addr, subject: r.subject, to: o.to ?? [], text: String(o.text ?? '').split('\n\n— Sent from MAS')[0].slice(0, 400), sentAt: r.reply_at ?? null, files: fs.filter((f) => f.mail_id === r.id).map((f) => ({ name: f.name, size: f.size })) }; }) });
+  }
+  throw new HttpError(404, 'Not found.');
+}
+
 async function handleLogin(env: Env, req: Request) {
   const { username, password, maint_pw, app } = (await req.json()) as { username?: string; password?: string; maint_pw?: string; app?: string };
   const u = (username || '').trim().toLowerCase();
@@ -8906,7 +9117,8 @@ export default {
           ? await env.DB.prepare('SELECT at, username, action, detail FROM activity WHERE action = ? ORDER BY id DESC LIMIT 30').bind(only).all()
           : await env.DB.prepare('SELECT at, username, action, detail FROM activity ORDER BY id DESC LIMIT 60').all();
         res = json({ activity: r.results });
-      } else if (p.startsWith('/api/users')) res = await handleUsers(env, req, p);
+      } else if (p === '/api/profile' || p.startsWith('/api/profile/') || p === '/api/people' || p === '/api/chat' || p.startsWith('/api/chat/') || p.startsWith('/api/mail/')) res = await handleSocial(env, req, p, url);
+      else if (p.startsWith('/api/users')) res = await handleUsers(env, req, p);
       else if (p.startsWith('/api/data/') && req.method === 'DELETE') res = await handleClear(env, req, p.split('/').pop() || '');
       else if (p === '/api/usage') {
         // v151 Data Manager: the month's D1 use against the plan, by day and by feature; POST {limit, mode} (admin)
