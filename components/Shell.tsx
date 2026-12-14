@@ -21,7 +21,8 @@ import NotifyBell from '@/components/NotifyBell';
 import ChatDock from '@/components/ChatDock';
 import CallDock from '@/components/CallDock';
 import Avatar from '@/components/Avatar';
-import { applyWall, cachedProfile, loadProfile, useProfile } from '@/lib/people';
+import { applyWall, cachedProfile, loadProfile, nameOf, usePeople, useProfile } from '@/lib/people';
+import { deskBadge, deskMode, deskNotify, deskSignout, useDesk, useDeskLink } from '@/lib/desktop';
 
 interface Ctx {
   user: User;
@@ -176,8 +177,14 @@ export default function Shell({ children, admin, allowGuest, bare }: { children:
   }, [user, guest]);
   const signOut = async () => {
     try { if (tabId.current) await api('/api/online', { method: 'DELETE', body: { tab: tabId.current } }); } catch { /* signed out anyway */ }
+    deskSignout();
     clearSession(); router.replace('/login/');
   };
+  // v270: inside the MAS Messenger desktop app — sign-in, rings and message notices go to Windows too
+  const desk = useDesk();
+  const deskPeople = usePeople();
+  const deskName = useCallback((u: string) => nameOf(deskPeople.find((p) => p.username === u), u), [deskPeople]);
+  useDeskLink(user && !guest ? user.username : undefined, deskName);
 
   const toast = useCallback((text: string) => {
     const id = Date.now() + Math.random();
@@ -291,7 +298,8 @@ export default function Shell({ children, admin, allowGuest, bare }: { children:
               <span className="ver-badge adv-only" title={`Website ${APP_VERSION}${apiV ? ` · Worker API ${apiV}` : ''}`}>{APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span>
               {season && <span className="season-chip adv-only" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
               {user && !guest && <NotifyBell subscribe={subscribe} toast={toast} />}
-              {user && !guest && <ChatDock subscribe={subscribe} live={state} toast={toast} />}
+              {user && !guest && <ChatDock subscribe={subscribe} live={state} toast={toast} onUnread={desk ? deskBadge : undefined} onMessage={desk ? deskNotify : undefined} />}
+              {desk && user && !guest && <button type="button" className="btn sm ghost desk-mini" onClick={() => deskMode('messenger')} title="Back to the small Messenger window">💬 Messenger</button>}
               {user && !guest && <CallDock subscribe={subscribe} live={state} toast={toast} />}
               <CommandSearch items={nav} />
               <div className="bar-right">

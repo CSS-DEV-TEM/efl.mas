@@ -231,7 +231,8 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   // ---- ring sounds and the call clock
   const ringing = rings.length > 0 && !call;
   // v269: the desktop Messenger app listens for these (brings its window up, Windows notice)
-  useEffect(() => { window.dispatchEvent(new CustomEvent('mas-call-state', { detail: { ringing, from: ringing ? rings[0]?.by ?? '' : '', inCall: !!call } })); }, [ringing, rings, call]);
+  const ringFrom = ringing ? rings[0]?.by ?? '' : ''; const inCall = !!call;
+  useEffect(() => { window.dispatchEvent(new CustomEvent('mas-call-state', { detail: { ringing, from: ringFrom, inCall } })); }, [ringing, ringFrom, inCall]);
   useEffect(() => { if (!ringing) return; const stop = tone('ring'); try { navigator.vibrate?.([300, 200, 300]); } catch { /* none */ } return stop; }, [ringing]);
   const waiting = !!call && call.by === me && !call.members.some((m) => m.username !== me && m.state === 'in') && call.members.some((m) => m.state === 'ringing');
   useEffect(() => { if (!waiting) return; return tone('back'); }, [waiting]);
