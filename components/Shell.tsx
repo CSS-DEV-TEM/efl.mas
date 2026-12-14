@@ -18,6 +18,9 @@ import AskHost from '@/components/AskHost';
 import { applySeason, seasonCached, seasonOf, type Season } from '@/lib/season';
 import SeasonScene from '@/components/SeasonScene';
 import NotifyBell from '@/components/NotifyBell';
+import ChatDock from '@/components/ChatDock';
+import Avatar from '@/components/Avatar';
+import { applyWall, cachedProfile, loadProfile, useProfile } from '@/lib/people';
 
 interface Ctx {
   user: User;
@@ -61,6 +64,8 @@ export default function Shell({ children, admin, allowGuest }: { children: React
     if (!ds.includes(getDiv())) setDiv(ds[0]);
     setDivS(getDiv());
     setUser(s.user);
+    // v265: my wallpaper and photo (this device's copy first, then the latest)
+    applyWall(cachedProfile()); void loadProfile();
     // the access may have changed since the sign-in: read it again
     api<{ user: User }>('/api/me').then((r) => {
       const nd = userDivs(r.user);
@@ -214,6 +219,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
   }, []);
 
   useUiMode(); // v243: keeps html[data-ui] (Simple / Advanced) in step on every page
+  const prof = useProfile(); // v265: my name and photo in the menu
 
   if (!user) return null;
 
@@ -230,8 +236,10 @@ export default function Shell({ children, admin, allowGuest }: { children: React
     { href: '/inventory/', label: 'Inventory', hint: 'SAP Korber reconciliation', group: 'Reports', adv: true },
     { href: '/data/', label: 'Data', hint: 'tables', group: 'Reports', adv: true },
     { href: '/auto/', label: 'Email auto', hint: 'gmail mail plan reports auto pick packing list reply', group: 'Email' },
+    { href: '/mail/', label: 'Send email', hint: 'compose write mail email send attach gmail', group: 'Email' },
     { href: '/mail-guide/', label: 'Email guide', hint: 'mail subject which task delete ok zip manual pick packing list', group: 'Email' },
     ...(user.role === 'admin' ? [{ href: '/settings/', label: 'Settings', hint: 'users backup', group: 'Help & settings' }] : []),
+    { href: '/profile/', label: 'My profile', hint: 'profile photo picture password wallpaper name', group: 'Help & settings' },
     { href: '/readme/', label: 'README', hint: 'help how it works guide rules', group: 'Help & settings' },
   ];
   const here = nav.find((n) => isOn(n.href, path))?.label ?? '';
@@ -258,7 +266,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
           <div className="side-foot">
             {guest ? <Link className="btn sm primary" href="/login/">Sign in</Link> : (
               <>
-                <span className="side-user" title={`${user.username} · ${ROLE_NAME[user.role] || user.role}`}><i aria-hidden>{user.username.slice(0, 1).toUpperCase()}</i><span className="side-label"><b>{user.username}</b><small>{ROLE_NAME[user.role] || user.role}</small></span></span>
+                <Link href="/profile/" className="side-user" title={`My profile — ${prof?.display || user.username} · ${ROLE_NAME[user.role] || user.role}`}>{prof?.avatar ? <Avatar src={prof.avatar} name={prof.display || user.username} size={34} /> : <i aria-hidden>{(prof?.display || user.username).slice(0, 1).toUpperCase()}</i>}<span className="side-label"><b>{prof?.display || user.username}</b><small>{prof?.title || ROLE_NAME[user.role] || user.role}</small></span></Link>
                 <button type="button" className="side-out" onClick={() => { void signOut(); }} title="Sign out" aria-label="Sign out"><Icon d={ICON.out} size={17} /></button>
               </>
             )}
@@ -273,6 +281,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
               <span className="ver-badge adv-only" title={`Website ${APP_VERSION}${apiV ? ` · Worker API ${apiV}` : ''}`}>{APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span>
               {season && <span className="season-chip adv-only" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
               {user && !guest && <NotifyBell subscribe={subscribe} toast={toast} />}
+              {user && !guest && <ChatDock subscribe={subscribe} live={state} toast={toast} />}
               <CommandSearch items={nav} />
               <div className="bar-right">
                 {!guest && user.role !== 'viewer' && <Link className="btn primary sm new-btn" href="/upload/"><Icon d={ICON.plus} size={16} />Upload</Link>}

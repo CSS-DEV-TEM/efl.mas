@@ -19,6 +19,8 @@ const P: Record<string, React.ReactNode> = {
   '/mail-guide/': <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 10h10M7 14h6" /></>,
   '/sending/': <><path d="M3 11.5 21 3l-6.5 18-3-7.5z" /><path d="m11.5 13.5 4-4" /></>,
   '/auto/': <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
+  '/mail/': <><path d="M4 12l16-8-6 16-2.5-6.5z" /><path d="M11.5 13.5 20 4" /></>,
+  '/profile/': <><circle cx="12" cy="8" r="4" /><path d="M4 21c.8-4 4-6 8-6s7.2 2 8 6" /></>,
   '/remark-report/': <><path d="M6 3h9l4 4v14H6z" /><path d="M15 3v4h4" /><path d="M9 12h7M9 15.5h7M9 19h4" /></>,
   '/inventory/': <><path d="M3 7.2 12 3l9 4.2-9 4.2z" /><path d="M3 7.2v9.6L12 21l9-4.2V7.2" /><path d="M12 11.4V21" /></>,
   '/plan-check/': <><rect x="5" y="4" width="14" height="17" rx="2.5" /><path d="M9 2.5h6v3H9z" /><path d="m9 13.5 2 2 4-4" /></>,
@@ -38,7 +40,8 @@ export const ICON = {
 };
 export const iconOf = (href: string) => P[href] ?? P['/'];
 
-export const isOn = (href: string, path: string | null) => (href === '/' ? path === '/' : !!path?.startsWith(href.replace(/\/$/, '')));
+// v265: '/mail/' must not light up on '/mail-guide/' — a page is on when the path is the href, or under it
+export const isOn = (href: string, path: string | null) => (href === '/' ? path === '/' : !!path && (path === href.replace(/\/$/, '') || path.startsWith(href.endsWith('/') ? href : href + '/')));
 
 /** v222: the open page's parts (its cards' headings) for the sidebar — they follow what the page shows */
 function useSections(path: string | null) {
