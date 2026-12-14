@@ -570,7 +570,7 @@ a.side-user:hover { background: color-mix(in srgb, var(--fx-cyan) 8%, transparen
 .prof-save { display: flex; gap: 12px; align-items: center; }
 .prof-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
 .prof-pw { display: grid; gap: 10px; max-width: 420px; }
-.prof-pw label.chk { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; font-family: var(--fx-text); font-size: 13px; }
+.prof-pw label.pw-show { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; font-family: var(--fx-text); font-size: 13px; width: auto; height: auto; }
 .pw-meter { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
 .pw-meter i { height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink-3) 25%, transparent); transition: background .3s; }
 .pw-meter.s1 i:nth-child(-n+1) { background: var(--fx-red); } .pw-meter.s2 i:nth-child(-n+2) { background: var(--warn); }
@@ -613,3 +613,121 @@ a.side-user:hover { background: color-mix(in srgb, var(--fx-cyan) 8%, transparen
 .ms-top .pill { flex: none; font-size: 11px; }
 .mail-sent p { margin: 6px 0 0; font-size: 13px; color: var(--ink-2); white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) { html[data-wall] body, .chat-panel, .cm, .chat-badge, .prof-hero::after { animation: none !important; } }
+
+/* =====================================================================================================================
+ * v266 · Voice calls: the incoming ring (hologram rings round the photo), the call panel (the photo glows with the voice)
+ * =================================================================================================================== */
+@keyframes crWave { 0% { transform: scale(.75); opacity: .9; } 100% { transform: scale(2.1); opacity: 0; } }
+@keyframes crIn { from { opacity: 0; transform: translate(-50%, -46%) scale(.92); filter: blur(6px); } to { opacity: 1; transform: translate(-50%, -50%); filter: none; } }
+@keyframes crShake { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-14deg); } 40% { transform: rotate(12deg); } 60% { transform: rotate(-8deg); } 80% { transform: rotate(6deg); } }
+@keyframes cpLive { 0%, 100% { box-shadow: 0 0 0 0 rgba(61, 255, 160, .7); } 50% { box-shadow: 0 0 0 6px rgba(61, 255, 160, 0); } }
+.call-ring { position: fixed; z-index: 420; left: 50%; top: 50%; width: min(360px, calc(100vw - 32px)); padding: 34px 26px 26px; box-sizing: border-box;
+  display: grid; justify-items: center; gap: 6px; text-align: center; color: #e7f6ff; border-radius: 26px;
+  background: radial-gradient(120% 80% at 50% 0%, rgba(34, 211, 238, .16), transparent 70%), rgba(6, 11, 19, .94);
+  border: 1px solid rgba(95, 243, 255, .35); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 0 0 1px rgba(95, 243, 255, .06), 0 50px 120px -30px rgba(0, 0, 0, .95), 0 0 80px -20px rgba(95, 243, 255, .5);
+  animation: crIn .4s cubic-bezier(.2, .8, .2, 1) both; transform: translate(-50%, -50%); }
+.call-ring::before { content: ""; position: absolute; top: -1px; left: 18%; right: 18%; height: 2px; background: linear-gradient(90deg, transparent, var(--fx-cyan), transparent); box-shadow: 0 0 14px var(--fx-cyan); }
+.cr-orb { position: relative; width: 150px; height: 150px; display: grid; place-items: center; margin-bottom: 10px; }
+.cr-orb i { position: absolute; inset: 27px; border-radius: 50%; border: 2px solid var(--fx-cyan); box-shadow: 0 0 18px rgba(95, 243, 255, .6); animation: crWave 2.2s cubic-bezier(.2, .7, .3, 1) infinite; }
+.cr-orb i:nth-child(2) { animation-delay: .73s; border-color: var(--fx-orange); box-shadow: 0 0 18px rgba(255, 138, 43, .6); }
+.cr-orb i:nth-child(3) { animation-delay: 1.46s; }
+.cr-orb .av { position: relative; z-index: 1; box-shadow: 0 0 0 3px #060b13, 0 0 0 5px var(--fx-cyan), 0 0 40px -4px rgba(95, 243, 255, .8); }
+.cr-kind { font-family: var(--fx-mono); font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: var(--fx-cyan); }
+.cr-name { font-family: var(--fx-head); font-size: 22px; letter-spacing: .05em; }
+.cr-with { font-size: 13px; color: #a9bfd3; }
+.cr-acts { display: flex; gap: 44px; margin-top: 18px; }
+.cr-acts button { display: grid; justify-items: center; gap: 8px; border: 0; background: transparent; color: #e7f6ff; cursor: pointer; font: 600 12px var(--fx-text); }
+.cr-acts button svg { box-sizing: content-box; padding: 18px; border-radius: 50%; }
+.cr-no svg { background: #ff3b5c; box-shadow: 0 10px 30px -8px rgba(255, 59, 92, .9); transform: rotate(0); }
+.cr-yes svg { background: #19d88a; color: #04110b; box-shadow: 0 10px 30px -8px rgba(25, 216, 138, .9); animation: crShake 1.2s ease-in-out infinite; }
+.cr-acts button:hover svg { filter: brightness(1.12); }
+.cr-acts button:disabled { opacity: .5; }
+
+.call-panel { position: fixed; z-index: 410; right: 18px; bottom: 18px; width: min(360px, calc(100vw - 24px)); box-sizing: border-box; color: #e7f6ff; border-radius: 22px; overflow: hidden;
+  background: radial-gradient(120% 70% at 50% 0%, rgba(34, 211, 238, .12), transparent 70%), rgba(6, 11, 19, .95);
+  border: 1px solid rgba(95, 243, 255, .3); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 40px 100px -30px rgba(0, 0, 0, .95), 0 0 60px -24px rgba(95, 243, 255, .55); animation: chatIn .35s cubic-bezier(.2, .8, .2, 1) both; }
+.call-panel header { display: flex; align-items: center; gap: 10px; padding: 14px 14px 10px; border-bottom: 1px solid rgba(95, 243, 255, .12); }
+.call-panel header > div { flex: 1; display: grid; min-width: 0; }
+.call-panel header b { font-family: var(--fx-head); font-size: 14px; letter-spacing: .06em; text-transform: uppercase; font-variant-numeric: tabular-nums; }
+.call-panel header small { font-family: var(--fx-mono); font-size: 11px; color: #7f97ad; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cp-live { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #3dffa0; animation: cpLive 1.6s ease-out infinite; }
+.cp-min { width: 30px; height: 30px; border-radius: 9px; border: 1px solid rgba(95, 243, 255, .2); background: transparent; color: #a9bfd3; cursor: pointer; font-size: 18px; line-height: 1; }
+.cp-people { list-style: none; margin: 0; padding: 18px 12px 8px; display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 14px 6px; justify-items: center; text-align: center; }
+.cp-people li { display: grid; justify-items: center; gap: 4px; min-width: 0; }
+.cp-people b { font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-people small { font-family: var(--fx-mono); font-size: 10.5px; color: #7f97ad; }
+.cp-av { --lvl: 0; position: relative; display: grid; place-items: center; border-radius: 50%; margin-bottom: 4px;
+  box-shadow: 0 0 0 calc(2px + var(--lvl) * 7px) rgba(61, 255, 160, calc(.15 + var(--lvl) * .7)), 0 0 calc(var(--lvl) * 34px) rgba(61, 255, 160, calc(var(--lvl) * .9));
+  transition: box-shadow .08s linear; }
+.cp-people li.ringing .cp-av { animation: fxBlink 1.2s ease-in-out infinite; }
+.cp-add { padding: 6px 12px 4px; border-top: 1px solid rgba(95, 243, 255, .1); }
+.cp-add small { font-family: var(--fx-mono); font-size: 10.5px; letter-spacing: .1em; color: #7f97ad; text-transform: uppercase; }
+.cp-add ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 150px; overflow-y: auto; }
+.cp-add button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: 13px; text-align: left; }
+.cp-add button:hover { background: rgba(95, 243, 255, .08); }
+.cp-acts { display: flex; justify-content: space-around; gap: 8px; padding: 12px 12px 16px; }
+.cp-btn { display: grid; justify-items: center; gap: 6px; border: 0; background: transparent; color: #e7f6ff; cursor: pointer; font: 600 11.5px var(--fx-text); }
+.cp-btn svg { box-sizing: content-box; padding: 14px; border-radius: 50%; background: rgba(95, 243, 255, .1); border: 1px solid rgba(95, 243, 255, .3); transition: background .2s, box-shadow .2s; }
+.cp-btn:hover:not(:disabled) svg { box-shadow: 0 0 18px -4px rgba(95, 243, 255, .8); }
+.cp-btn.on svg { background: #e7f6ff; color: #04060b; }
+.cp-btn.end svg { background: #ff3b5c; border-color: #ff3b5c; color: #fff; box-shadow: 0 10px 26px -8px rgba(255, 59, 92, .9); }
+.cp-btn:disabled { opacity: .4; cursor: default; }
+.call-pill { position: fixed; z-index: 410; right: 18px; bottom: 18px; display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 999px; cursor: pointer;
+  background: rgba(6, 11, 19, .95); color: #e7f6ff; border: 1px solid rgba(61, 255, 160, .5); font: 600 13px var(--fx-text); font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 24px -6px rgba(61, 255, 160, .7); animation: fxRise .3s ease both; }
+.chat-call { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px; min-width: 34px; justify-content: center; padding: 0 8px; border-radius: 10px; cursor: pointer;
+  border: 1px solid rgba(61, 255, 160, .45); background: rgba(61, 255, 160, .1); color: var(--fx-green); font: 600 12px var(--fx-text); }
+.chat-call:hover { box-shadow: 0 0 14px -4px var(--fx-green); }
+.chat-pick { padding: 10px 14px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.chat-pick small { font-size: 12px; color: var(--ink-3); }
+.chat-pick ul { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow-y: auto; display: grid; gap: 2px; }
+.chat-pick label { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 10px; cursor: pointer; font-size: 13px; }
+.chat-pick label.on { background: color-mix(in srgb, var(--fx-cyan) 12%, transparent); }
+@media (prefers-reduced-motion: reduce) { .cr-orb i, .cr-yes svg, .cp-live, .call-ring, .call-panel { animation: none !important; } }
+
+/* =====================================================================================================================
+ * v267 · alignment fixes (found by the page-by-page check)
+ * =================================================================================================================== */
+/* a row of buttons / fields (Plan_Format check, Inventory, Maintenance used .row, which was never defined — the
+   Check why button lay over its own hint text) */
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pc-page, .inv-page { display: grid; gap: 16px; }
+.pc-page > .card > h1, .inv-page > .card > h1 { font-family: var(--fx-head); font-weight: 800; letter-spacing: .06em; text-transform: uppercase; font-size: clamp(20px, 2vw, 26px); margin-bottom: 14px; }
+
+/* Settings → Plants: its own grid — it shared the name ps-grid with the Plant summary cards, so the headings
+   (Plant code, Name, Responsible, Target time, Order) fell into two columns instead of over the boxes */
+.pls-grid { display: grid; gap: 6px; font-size: 12px; color: var(--ink-3); grid-template-columns: 1fr; align-items: end; }
+.pls-grid > span { display: none; }
+.pls-grid .ps-row { display: grid; grid-column: 1 / -1; grid-template-columns: 1fr 1.4fr 1.2fr 1fr 70px 38px; gap: 6px; align-items: center; }
+.pls-grid .ps-row input { height: 38px; min-width: 0; }
+.pls-grid .ps-row .btn { width: 38px; height: 38px; padding: 0; justify-content: center; }
+@media (min-width: 700px) {
+  .pls-grid { grid-template-columns: 1fr 1.4fr 1.2fr 1fr 70px 38px; }
+  .pls-grid > span { display: block; font-family: var(--fx-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; padding: 0 2px 2px; }
+}
+@media (max-width: 699px) { .pls-grid .ps-row { grid-template-columns: 1fr 1fr; } }
+
+/* a small button next to a field is as tall as the field (Uploads: + Create day, + Create Pick …) */
+:is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select) ~ .btn.sm { min-height: 38px; }
+.dpb-new { align-items: center; }
+
+/* the small grey words inside an orange button stay readable (Settings → ZMMBE plants "· 847 rows") */
+.btn.primary .muted, .btn.primary small, .btn.primary .sub { color: rgba(4, 6, 11, .7) !important; opacity: 1 !important; }
+:root[data-theme="light"] .btn.primary .muted, :root[data-theme="light"] .btn.primary small { color: rgba(255, 255, 255, .85) !important; }
+
+/* forms: a field never spills out of its column (Users & roles: Username and Password boxes ran into each other) */
+.form label { min-width: 0; }
+.form label > input:not([type="checkbox"]):not([type="radio"]), .form label > select, .form label > textarea { width: 100%; min-width: 0; }
+.form .div-pick { min-height: 38px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.form .au-portal { min-height: 38px; display: flex; align-items: center; gap: 8px; }
+
+/* a card's title has room under it before its fields */
+.card > h2:first-child + :is(form, label, .form, .pls-grid, .prof-pw, .table-wrap, .div-pick, .ps-grid) { margin-top: 12px; }
+.prof-pw { margin-top: 12px; }
+
+/* My profile: the "Show the passwords" tick was squeezed to one word a line */
+.prof-pw label.pw-show input { width: auto; height: auto; flex: none; margin: 0; }
+/* Plan_Format check and Inventory have no .page wrapper: give them the same room as every other page */
+.pc-page, .inv-page { padding-block: 20px 48px; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); max-width: 1680px; margin-inline: auto; width: 100%; box-sizing: border-box; }

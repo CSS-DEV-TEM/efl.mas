@@ -14,6 +14,9 @@ export interface Env {
   /** set per request: the system asked for, and the main database (users, login key) */
   DIV?: Div; MAIN?: D1Database;
   HUB?: DurableObjectNamespace; // optional: without it the dashboard refreshes every 20 s instead of instantly
+  /** v266: Cloudflare Realtime TURN (dashboard → Realtime → TURN) — set both as Secrets, never in code. Without them calls use STUN only (fine inside one office network) */
+  TURN_KEY_ID?: string;
+  TURN_KEY_TOKEN?: string;
   JWT_SECRET?: string; // optional: a random key is created and kept in D1 when not set
   ADMIN_USER?: string;
   ADMIN_PASSWORD?: string;
@@ -774,7 +777,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 174; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 176; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1417,7 +1420,7 @@ async function cached<T>(env: Env, k: string, make: () => Promise<T>): Promise<T
  * Never in a backup: the users and their passwords, the login key and the database link (config).
  */
 // the original Excel files are not in a backup (they are big; the reports' data is)
-const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'user_profile', 'user_wall', 'chat_msg', 'chat_read', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part', 'inbox_mail', 'inbox_file', 'inbox_part', 'send_conf', 'send_file', 'send_part']);
+const BACKUP_SKIP = new Set(['users', 'api_key', 'presence', 'user_profile', 'user_wall', 'chat_msg', 'chat_read', 'call_room', 'call_member', 'call_sig', 'live_day', 'cand_cache', 'sqlite_sequence', '_cf_METADATA', '_cf_KV', 'upload_file', 'upload_file_part', 'inbox_mail', 'inbox_file', 'inbox_part', 'send_conf', 'send_file', 'send_part']);
 const CONFIG_SECRET = "k IN ('jwt_secret', 'database_url', 'schema_v', 'rev', 'unlock_pw', 'maint', 'maint_pw', 'inbox_key') OR k LIKE 'c\\_%' ESCAPE '\\'";
 async function backupTables(env: Env) {
   const t = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' ORDER BY name").all<{ name: string }>()).results;
@@ -5105,7 +5108,7 @@ const rcache = new Map<string, { w: string; at: number; body: string }>();
 /** the answers being worked out now (key → when it started) */
 const rflight = new Map<string, number>();
 /** tables whose writes are not data: kept results, who is online, who read the notices */
-const WSKIP = new Set(['cand_cache', 'presence', 'notify_read', 'user_profile', 'user_wall', 'chat_msg', 'chat_read']);
+const WSKIP = new Set(['cand_cache', 'presence', 'notify_read', 'user_profile', 'user_wall', 'chat_msg', 'chat_read', 'call_room', 'call_member', 'call_sig']);
 async function wrevOf(db: D1Database): Promise<string> {
   try { return (await db.prepare("SELECT v FROM config WHERE k = 'wrev'").first<{ v: string }>())?.v ?? '0'; } catch { return '0'; }
 }
@@ -8218,7 +8221,8 @@ async function handleSocial(env: Env, req: Request, p: string, url: URL): Promis
   if (p === '/api/profile' && req.method === 'POST') {
     const b = await body<{ display?: string | null; title?: string | null; avatar?: string | null; wall?: string; wallDim?: number; wallImg?: string | null }>();
     const cur = await U.prepare('SELECT display, title, avatar, wall, wall_dim, wall_at FROM user_profile WHERE username = ?').bind(me).first<Row>();
-    const clean = (v: unknown, n: number) => (v === null ? null : String(v ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n) || null);
+    // v267: only text is taken (an object would have been saved as "[object Object]")
+    const clean = (v: unknown, n: number) => (typeof v !== 'string' ? null : v.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n) || null);
     const display = b.display !== undefined ? clean(b.display, 60) : (cur?.display as string | null) ?? null;
     const title = b.title !== undefined ? clean(b.title, 80) : (cur?.title as string | null) ?? null;
     let avatar = (cur?.avatar as string | null) ?? null;
@@ -8300,7 +8304,7 @@ async function handleSocial(env: Env, req: Request, p: string, url: URL): Promis
     const b = await body<{ to?: string; body?: string }>();
     const peer = String(b.to ?? '').toLowerCase().slice(0, 40);
     await peerOk(peer);
-    const text = String(b.body ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, 2000);
+    const text = (typeof b.body === 'string' ? b.body : '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, 2000);
     if (!text) throw new HttpError(400, 'Type a message.');
     // a little brake: at most 30 messages a minute from one user
     const recent = Number((await U.prepare('SELECT COUNT(*) n FROM chat_msg WHERE from_u = ? AND at > ?').bind(me, new Date(Date.now() - 60e3).toISOString()).first<{ n: number }>())?.n ?? 0);
@@ -8337,11 +8341,11 @@ async function handleSocial(env: Env, req: Request, p: string, url: URL): Promis
     if (to.length > 20) throw new HttpError(400, 'At most 20 addresses in one mail.');
     const bad = to.filter((x) => !/^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i.test(x));
     if (bad.length) throw new HttpError(400, `Not an e-mail address: ${bad.join(', ')}`);
-    const subject = String(b.subject ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+    const subject = (typeof b.subject === 'string' ? b.subject : '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
     if (!subject) throw new HttpError(400, 'Write a subject.');
-    const text = String(b.body ?? '').replace(/\r\n?/g, '\n').slice(0, 20000);
+    const text = (typeof b.body === 'string' ? b.body : '').replace(/\r\n?/g, '\n').slice(0, 20000);
     if (!text.trim()) throw new HttpError(400, 'Write the message.');
-    const files = (b.files ?? []).slice(0, 5);
+    const files = (Array.isArray(b.files) ? b.files : []).filter((f) => f && typeof f.b64 === 'string' && f.b64.length > 0).slice(0, 5);
     const total = files.reduce((a, f) => a + String(f.b64 ?? '').length, 0);
     if (total > 10_000_000) throw new HttpError(400, 'The files are too big — at most about 7 MB in all.');
     const prof = await U.prepare('SELECT display, title FROM user_profile WHERE username = ?').bind(me).first<Row>();
@@ -8370,6 +8374,197 @@ async function handleSocial(env: Env, req: Request, p: string, url: URL): Promis
     const script = (await U.prepare("SELECT MAX(reply_at) at FROM inbox_mail WHERE reply_at IS NOT NULL").first<{ at: string | null }>())?.at ?? null;
     return json({ script, mails: rows.map((r) => { let o: { to?: string[]; text?: string } = {}; try { o = JSON.parse(String(r.opts ?? '{}')); } catch { o = {}; }
       return { id: r.id, at: r.at, by: r.from_addr, subject: r.subject, to: o.to ?? [], text: String(o.text ?? '').split('\n\n— Sent from MAS')[0].slice(0, 400), sentAt: r.reply_at ?? null, files: fs.filter((f) => f.mail_id === r.id).map((f) => ({ name: f.name, size: f.size })) }; }) });
+  }
+  throw new HttpError(404, 'Not found.');
+}
+
+
+/* ================================================================================================ v266 · calls
+ * Voice calls, 1:1 and group (up to 4), as WebRTC between the browsers (the voice goes straight from one PC to the other,
+ * encrypted; through Cloudflare's TURN relay when a firewall is in the way). The worker only rings and passes the
+ * connection notes (offer / answer / ICE) between the tabs: kept in call_sig for a few minutes, the realtime hub says
+ * "look now". Each tab has its own id, so a user with two tabs open answers in one and the other stops ringing.
+ * Rules: the one who joins later calls the ones already in (no two offers cross). A ring stops after 45 s (missed — a
+ * note goes in the chat); a member not heard from for 30 s has left; the room ends when nobody is in it.
+ */
+const CALL_MAX = 4, RING_MS = 45000, GONE_MS = 30000;
+let callReady = false;
+async function callSchema(env: Env) {
+  if (callReady) return;
+  await socSchema(env);
+  const U = udb(env);
+  await U.batch([
+    U.prepare('CREATE TABLE IF NOT EXISTS call_room (id TEXT PRIMARY KEY, at TEXT NOT NULL, by_u TEXT NOT NULL, ended_at TEXT)'),
+    U.prepare("CREATE TABLE IF NOT EXISTS call_member (room TEXT NOT NULL, username TEXT NOT NULL, tab TEXT, state TEXT NOT NULL, at INTEGER NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY (room, username))"),
+    U.prepare('CREATE INDEX IF NOT EXISTS call_member_u ON call_member(username, state)'),
+    U.prepare('CREATE TABLE IF NOT EXISTS call_sig (id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL, from_u TEXT NOT NULL, from_tab TEXT NOT NULL, to_u TEXT NOT NULL, to_tab TEXT, kind TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)'),
+    U.prepare('CREATE INDEX IF NOT EXISTS call_sig_to ON call_sig(to_u, id)'),
+  ]);
+  callReady = true;
+}
+/** STUN always; TURN when the key is set (short-lived, per user; kept 1 h in this isolate) */
+const iceCache = new Map<string, { at: number; ice: unknown[] }>();
+async function iceFor(env: Env, user: string): Promise<{ iceServers: unknown[]; turn: boolean }> {
+  const stun = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_TOKEN) return { iceServers: stun, turn: false };
+  const c = iceCache.get(user);
+  if (c && Date.now() - c.at < 3600e3) return { iceServers: c.ice, turn: true };
+  try {
+    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`, {
+      method: 'POST', headers: { Authorization: `Bearer ${env.TURN_KEY_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 4 * 3600, customIdentifier: user.slice(0, 40) }),
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    const j = (await r.json()) as { iceServers?: unknown[] | unknown };
+    // browsers time out on port 53 — leave those urls out
+    const list = (Array.isArray(j.iceServers) ? j.iceServers : j.iceServers ? [j.iceServers] : []).map((x) => {
+      const o = x as { urls?: string | string[] }; const urls = (Array.isArray(o.urls) ? o.urls : o.urls ? [o.urls] : []).filter((u) => !/:53(\?|$)/.test(u));
+      return { ...o, urls };
+    }).filter((x) => x.urls.length);
+    if (!list.length) throw new Error('empty');
+    iceCache.set(user, { at: Date.now(), ice: list });
+    return { iceServers: list, turn: true };
+  } catch { return { iceServers: stun, turn: false }; }
+}
+async function callPush(env: Env, to: string[], room: string, what: string) { if (to.length) await socPush(env, { type: 'call', to, room, what }); }
+
+async function handleCall(env: Env, req: Request, p: string, url: URL): Promise<Response> {
+  const s = await requireUser(env, req);
+  if (s.app === 'portal') throw new HttpError(403, 'Calls are in the main system only.');
+  await callSchema(env);
+  const U = udb(env);
+  const me = s.u;
+  const nowMs = Date.now();
+  const b = req.method === 'GET' ? {} as Record<string, unknown> : ((await req.json().catch(() => ({}))) as Record<string, unknown>);
+  const tab = String((b.tab ?? url.searchParams.get('tab') ?? '')).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  if (!tab && p !== '/api/call/ice') throw new HttpError(400, 'Missing tab.');
+  const roomId = String(b.room ?? url.searchParams.get('room') ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+
+  const membersOf = async (room: string) => (await U.prepare('SELECT username, tab, state, at, seen FROM call_member WHERE room = ?').bind(room).all<Row>()).results;
+  /** members gone quiet → left, rings too old → missed; the room ends with nobody in it. Returns the members still there */
+  const tidy = async (room: string) => {
+    const ms = await membersOf(room);
+    const left: string[] = [];
+    for (const m of ms) {
+      if (m.state === 'in' && nowMs - Number(m.seen) > GONE_MS) { m.state = 'left'; left.push(String(m.username)); await U.prepare("UPDATE call_member SET state = 'left' WHERE room = ? AND username = ?").bind(room, m.username).run(); }
+      if (m.state === 'ringing' && nowMs - Number(m.at) > RING_MS) { m.state = 'missed'; await U.prepare("UPDATE call_member SET state = 'missed' WHERE room = ? AND username = ?").bind(room, m.username).run(); }
+    }
+    const inN = ms.filter((m) => m.state === 'in').length;
+    const ringN = ms.filter((m) => m.state === 'ringing').length;
+    // nobody in, or one person alone with nobody still ringing: the call is over
+    if (inN === 0 || (inN === 1 && ringN === 0)) {
+      const r = await U.prepare('UPDATE call_room SET ended_at = ? WHERE id = ? AND ended_at IS NULL').bind(now(), room).run();
+      if (r.meta.changes) {
+        // the ones rung who never came get a "missed call" note in the chat (unless someone did answer)
+        const room0 = await U.prepare('SELECT by_u FROM call_room WHERE id = ?').bind(room).first<{ by_u: string }>();
+        const answered = ms.some((m) => m.username !== room0?.by_u && (m.state === 'in' || m.state === 'left'));
+        if (room0 && !answered) for (const m of ms.filter((x) => x.username !== room0.by_u && (x.state === 'missed' || x.state === 'ringing')))
+          await U.prepare('INSERT INTO chat_msg (at, from_u, to_u, body) VALUES (?,?,?,?)').bind(now(), room0.by_u, m.username, '📞 Missed voice call').run();
+        await U.prepare("UPDATE call_member SET state = 'left' WHERE room = ? AND state IN ('in', 'ringing')").bind(room).run();
+        await callPush(env, ms.map((m) => String(m.username)), room, 'end');
+      }
+    }
+    if (left.length) await callPush(env, ms.map((m) => String(m.username)), room, 'members');
+    return ms;
+  };
+  const view = async (room: string) => {
+    const r = await U.prepare('SELECT id, at, by_u, ended_at FROM call_room WHERE id = ?').bind(room).first<Row>();
+    if (!r) return null;
+    const ms = await membersOf(room);
+    return { id: r.id, at: r.at, by: r.by_u, ended: !!r.ended_at, members: ms.map((m) => ({ username: m.username, tab: m.tab ?? null, state: m.state })) };
+  };
+  const mine = async (room: string) => {
+    const m = await U.prepare('SELECT state, tab FROM call_member WHERE room = ? AND username = ?').bind(room, me).first<{ state: string; tab: string | null }>();
+    if (!m) throw new HttpError(404, 'You are not in this call.');
+    return m;
+  };
+
+  if (p === '/api/call/ice' && req.method === 'GET') return json(await iceFor(env, me));
+
+  if (p === '/api/call/start' && req.method === 'POST') {
+    const to = Array.from(new Set((Array.isArray(b.to) ? b.to : [b.to]).map((x) => String(x ?? '').toLowerCase().trim()).filter((x) => x && x !== me))).slice(0, CALL_MAX - 1);
+    if (!to.length) throw new HttpError(400, 'Choose who to call.');
+    for (const u of to) if (!(await U.prepare('SELECT 1 FROM users WHERE username = ?').bind(u).first())) throw new HttpError(404, `No such user: ${u}`);
+    // already in a call? leave it first
+    const busy = await U.prepare("SELECT m.room FROM call_member m JOIN call_room r ON r.id = m.room WHERE m.username = ? AND m.state = 'in' AND r.ended_at IS NULL AND m.seen > ?").bind(me, nowMs - GONE_MS).first<{ room: string }>();
+    if (busy) throw new HttpError(409, 'You are already in a call — hang up first.');
+    const id = `c${nowMs.toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    await U.batch([
+      U.prepare('INSERT INTO call_room (id, at, by_u) VALUES (?,?,?)').bind(id, now(), me),
+      U.prepare("INSERT INTO call_member (room, username, tab, state, at, seen) VALUES (?,?,?,?,?,?)").bind(id, me, tab, 'in', nowMs, nowMs),
+      ...to.map((u) => U.prepare("INSERT INTO call_member (room, username, tab, state, at, seen) VALUES (?,?,?,?,?,?)").bind(id, u, null, 'ringing', nowMs, nowMs)),
+    ]);
+    await callPush(env, to, id, 'ring');
+    if (Math.random() < 0.05) await U.batch([U.prepare('DELETE FROM call_sig WHERE at < ?').bind(nowMs - 600e3), U.prepare('DELETE FROM call_member WHERE room IN (SELECT id FROM call_room WHERE ended_at IS NOT NULL AND at < ?)').bind(new Date(nowMs - 7 * 86400e3).toISOString()), U.prepare('DELETE FROM call_room WHERE ended_at IS NOT NULL AND at < ?').bind(new Date(nowMs - 7 * 86400e3).toISOString())]);
+    return json({ ok: true, call: await view(id) });
+  }
+  if (p === '/api/call/invite' && req.method === 'POST') {
+    const m = await mine(roomId); if (m.state !== 'in') throw new HttpError(409, 'Join the call first.');
+    const ms = await tidy(roomId);
+    const active = ms.filter((x) => x.state === 'in' || x.state === 'ringing');
+    const to = Array.from(new Set((Array.isArray(b.to) ? b.to : [b.to]).map((x) => String(x ?? '').toLowerCase().trim()).filter((x) => x && x !== me && !active.some((a) => a.username === x))));
+    if (active.length + to.length > CALL_MAX) throw new HttpError(400, `A call has at most ${CALL_MAX} people.`);
+    for (const u of to) {
+      if (!(await U.prepare('SELECT 1 FROM users WHERE username = ?').bind(u).first())) throw new HttpError(404, `No such user: ${u}`);
+      await U.prepare("INSERT INTO call_member (room, username, tab, state, at, seen) VALUES (?,?,?,?,?,?) ON CONFLICT(room, username) DO UPDATE SET state = 'ringing', tab = NULL, at = excluded.at, seen = excluded.seen").bind(roomId, u, null, 'ringing', nowMs, nowMs).run();
+    }
+    await callPush(env, to, roomId, 'ring');
+    await callPush(env, ms.map((x) => String(x.username)), roomId, 'members');
+    return json({ ok: true, call: await view(roomId) });
+  }
+  if (p === '/api/call/join' && req.method === 'POST') {
+    const room = await U.prepare('SELECT ended_at FROM call_room WHERE id = ?').bind(roomId).first<{ ended_at: string | null }>();
+    if (!room || room.ended_at) throw new HttpError(410, 'That call has ended.');
+    const m = await mine(roomId);
+    if (m.state === 'in' && m.tab && m.tab !== tab) throw new HttpError(409, 'You are in this call on another tab.');
+    const busy = await U.prepare("SELECT m.room FROM call_member m JOIN call_room r ON r.id = m.room WHERE m.username = ? AND m.state = 'in' AND m.room <> ? AND r.ended_at IS NULL AND m.seen > ?").bind(me, roomId, nowMs - GONE_MS).first();
+    if (busy) throw new HttpError(409, 'You are in another call — hang up first.');
+    await U.prepare("UPDATE call_member SET state = 'in', tab = ?, seen = ? WHERE room = ? AND username = ?").bind(tab, nowMs, roomId, me).run();
+    const ms = await membersOf(roomId);
+    await callPush(env, ms.map((x) => String(x.username)), roomId, 'members');
+    return json({ ok: true, call: await view(roomId) });
+  }
+  if ((p === '/api/call/leave' || p === '/api/call/decline') && req.method === 'POST') {
+    const m = await U.prepare('SELECT state, tab FROM call_member WHERE room = ? AND username = ?').bind(roomId, me).first<{ state: string; tab: string | null }>();
+    if (!m) return json({ ok: true });
+    if (p === '/api/call/leave' && m.state === 'in' && m.tab && m.tab !== tab) return json({ ok: true }); // the call is on my other tab
+    await U.prepare('UPDATE call_member SET state = ? WHERE room = ? AND username = ?').bind(p === '/api/call/decline' ? 'declined' : 'left', roomId, me).run();
+    await U.prepare("INSERT INTO call_sig (room, from_u, from_tab, to_u, to_tab, kind, body, at) SELECT ?, ?, ?, username, tab, 'bye', '{}', ? FROM call_member WHERE room = ? AND state = 'in' AND username <> ?").bind(roomId, me, tab, nowMs, roomId, me).run();
+    const ms = await membersOf(roomId);
+    await callPush(env, ms.map((x) => String(x.username)), roomId, 'members');
+    await tidy(roomId);
+    return json({ ok: true });
+  }
+  if (p === '/api/call/signal' && req.method === 'POST') {
+    const to = String(b.to ?? '').toLowerCase(); const toTab = String(b.toTab ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    const kind = String(b.kind ?? '');
+    if (!['offer', 'answer', 'ice'].includes(kind)) throw new HttpError(400, 'Unknown signal.');
+    const body = JSON.stringify(b.body ?? null);
+    if (body.length > 20000) throw new HttpError(400, 'Signal too large.');
+    const m = await mine(roomId); if (m.state !== 'in') throw new HttpError(409, 'Join the call first.');
+    const peer = await U.prepare("SELECT state FROM call_member WHERE room = ? AND username = ?").bind(roomId, to).first<{ state: string }>();
+    if (!peer) throw new HttpError(404, 'Not in this call.');
+    await U.prepare('INSERT INTO call_sig (room, from_u, from_tab, to_u, to_tab, kind, body, at) VALUES (?,?,?,?,?,?,?,?)').bind(roomId, me, tab, to, toTab || null, kind, body, nowMs).run();
+    await callPush(env, [to], roomId, 'sig');
+    return json({ ok: true });
+  }
+  if (p === '/api/call/state' && req.method === 'GET') {
+    const since = Math.max(0, Number(url.searchParams.get('since') ?? 0) || 0);
+    // my rooms that are still on: rings for me, and the call I am in on this tab
+    const rows = (await U.prepare("SELECT m.room, m.state, m.tab FROM call_member m JOIN call_room r ON r.id = m.room WHERE m.username = ? AND m.state IN ('in', 'ringing') AND r.ended_at IS NULL").bind(me).all<Row>()).results;
+    const rings: unknown[] = []; let call: unknown = null; let elsewhere = false;
+    for (const r of rows) {
+      const room = String(r.room);
+      if (r.state === 'in' && r.tab === tab) await U.prepare('UPDATE call_member SET seen = ? WHERE room = ? AND username = ?').bind(nowMs, room, me).run();
+      const ms = await tidy(room);
+      const meNow = ms.find((x) => x.username === me);
+      const v = await view(room);
+      if (!v || v.ended) continue;
+      if (meNow?.state === 'ringing') rings.push(v);
+      else if (meNow?.state === 'in') { if (meNow.tab === tab) call = v; else elsewhere = true; }
+    }
+    const sigs = (await U.prepare('SELECT id, room, from_u, from_tab, kind, body FROM call_sig WHERE to_u = ? AND (to_tab IS NULL OR to_tab = ?) AND id > ? AND at > ? ORDER BY id LIMIT 200').bind(me, tab, since, nowMs - 120e3).all<Row>()).results;
+    const last = Number((await U.prepare('SELECT MAX(id) n FROM call_sig').first<{ n: number | null }>())?.n ?? 0);
+    return json({ rings, call, elsewhere, last, sigs: sigs.map((x) => ({ id: x.id, room: x.room, from: x.from_u, fromTab: x.from_tab, kind: x.kind, body: (() => { try { return JSON.parse(String(x.body)); } catch { return null; } })() })) });
   }
   throw new HttpError(404, 'Not found.');
 }
@@ -9118,6 +9313,7 @@ export default {
           : await env.DB.prepare('SELECT at, username, action, detail FROM activity ORDER BY id DESC LIMIT 60').all();
         res = json({ activity: r.results });
       } else if (p === '/api/profile' || p.startsWith('/api/profile/') || p === '/api/people' || p === '/api/chat' || p.startsWith('/api/chat/') || p.startsWith('/api/mail/')) res = await handleSocial(env, req, p, url);
+      else if (p.startsWith('/api/call/')) res = await handleCall(env, req, p, url);
       else if (p.startsWith('/api/users')) res = await handleUsers(env, req, p);
       else if (p.startsWith('/api/data/') && req.method === 'DELETE') res = await handleClear(env, req, p.split('/').pop() || '');
       else if (p === '/api/usage') {

@@ -225,7 +225,7 @@ function PlantsSettings({ toast }: { toast: (m: string) => void }) {
     <form className="card set-card" onSubmit={save}>
       <h2>Plants &amp; target times</h2>
       {!list ? <Loader /> : (
-        <div className="ps-grid">
+        <div className="pls-grid">
           <span>Plant code</span><span>Name</span><span>Responsible</span><span>Target time</span><span>Order</span><span />
           {list.map((p, i) => (
             <div key={i} className="ps-row">

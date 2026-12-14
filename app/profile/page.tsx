@@ -108,7 +108,7 @@ function Inner() {
             <div className={`pw-meter s${nx ? strength : 0}`} aria-hidden><i /><i /><i /><i /></div>
             <small className="muted">{!nx ? 'At least 6 characters — longer with numbers and symbols is stronger.' : ['Weak', 'Weak', 'Fair', 'Good', 'Strong'][strength]}</small>
             <label>New password again<input type={show ? 'text' : 'password'} autoComplete="new-password" value={nx2} onChange={(e) => setNx2(e.target.value)} required /></label>
-            <label className="chk"><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show the passwords</label>
+            <label className="pw-show"><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show the passwords</label>
             {pwMsg && <div className={`notice ${pwMsg.ok ? 'ok' : 'bad'} small`} role="status">{pwMsg.t}</div>}
             <button type="submit" className="btn primary" disabled={pwBusy || !cur || !nx || !nx2} aria-busy={pwBusy || undefined}>{pwBusy ? 'Changing…' : 'Change password'}</button>
           </form>
