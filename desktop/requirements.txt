@@ -1,0 +1,4 @@
+# MAS Messenger (Windows 10 / 11) — installed by setup.bat into its own folder for this Windows user only
+pywebview>=6.2,<7
+pystray>=0.19
+pillow>=10

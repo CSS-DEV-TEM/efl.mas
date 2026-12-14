@@ -745,3 +745,37 @@ a.side-user:hover { background: color-mix(in srgb, var(--fx-cyan) 8%, transparen
 /* v268: while a call runs, the moving backgrounds rest — the CPU goes to the voice and its noise cancellation */
 html.in-call body, html.in-call .bar::after, html.in-call .kpi::after, html.in-call .btn.primary::after, html.in-call .hud-tiles > div::after,
 html.in-call .login-wrap::after, html.in-call .prof-hero::after { animation-play-state: paused !important; }
+
+/* ───────── v269: screen share (view only) ───────── */
+.cp-btn.share.on svg { background: #5ff3ff; color: #04060b; box-shadow: 0 0 20px -4px rgba(95, 243, 255, .9); }
+.cp-sharing { display: flex; align-items: center; gap: 8px; margin: 6px 12px 0; padding: 7px 10px; border-radius: 10px; background: rgba(95, 243, 255, .1); border: 1px solid rgba(95, 243, 255, .3); font: 600 12px var(--fx-text); }
+.cp-sharing i { width: 8px; height: 8px; border-radius: 50%; background: #ff3b5c; box-shadow: 0 0 8px #ff3b5c; }
+.cp-sharing button { margin-left: auto; border: 1px solid rgba(255, 59, 92, .6); background: transparent; color: #ffb3c0; border-radius: 8px; padding: 3px 10px; cursor: pointer; font: inherit; }
+.screen-view { position: fixed; z-index: 405; left: 18px; top: 18px; right: 396px; bottom: 18px; display: flex; flex-direction: column; border-radius: 18px; overflow: hidden;
+  background: #04060b; border: 1px solid rgba(95, 243, 255, .3); box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .8), 0 0 0 1px rgba(95, 243, 255, .08); color: #e7f6ff; }
+.screen-view header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid rgba(95, 243, 255, .14); font-size: 13px; }
+.screen-view header small { font-family: var(--fx-mono); font-size: 10.5px; color: #7f97ad; letter-spacing: .08em; text-transform: uppercase; }
+.screen-view header button { border: 1px solid rgba(95, 243, 255, .3); background: transparent; color: inherit; border-radius: 8px; width: 30px; height: 30px; display: grid; place-items: center; cursor: pointer; }
+.screen-view header button:first-of-type { margin-left: auto; }
+.screen-view .sv-dot { width: 8px; height: 8px; border-radius: 50%; background: #5ff3ff; box-shadow: 0 0 8px #5ff3ff; }
+.screen-view video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; }
+@media (max-width: 900px) { .screen-view { right: 12px; left: 12px; top: 12px; bottom: auto; height: 46vh; } }
+
+/* ───────── v269: Messenger page (the desktop app window and /messenger/) ───────── */
+.mini-app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.msgr { flex: 1; min-height: 0; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.msgr-top { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--fx-line, rgba(95, 243, 255, .15)); }
+.msgr-top b { font-family: var(--fx-head); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; }
+.msgr-top small { font-family: var(--fx-mono); font-size: 11px; opacity: .7; }
+.msgr-top .grow { flex: 1; }
+.msgr-top a, .msgr-top button { font-size: 12px; }
+.msgr-body { flex: 1; min-height: 0; position: relative; }
+/* inside the Messenger the chat is the page itself, not a floating panel */
+.msgr-body .chat-panel { position: absolute; inset: 0; top: 0; right: 0; bottom: 0; width: auto; border-radius: 0; border: 0; box-shadow: none; animation: none; }
+.msgr-body .chat-panel .chat-x { display: none; }
+html.msgr-on .call-panel { right: 8px; bottom: 8px; left: 8px; width: auto; }
+html.msgr-on .call-pill { right: 8px; bottom: 8px; }
+html.msgr-on .screen-view { left: 0; top: 0; right: 0; bottom: 0; border-radius: 0; z-index: 420; height: auto; }
+.cp-sharing.see i { background: #5ff3ff; box-shadow: 0 0 8px #5ff3ff; }
+.cp-sharing.see button { border-color: rgba(95, 243, 255, .6); color: #bff9ff; }
+html.msgr-on .screen-view { z-index: 400; }

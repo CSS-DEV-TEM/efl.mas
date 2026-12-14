@@ -777,7 +777,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 176; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 177; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -8537,7 +8537,7 @@ async function handleCall(env: Env, req: Request, p: string, url: URL): Promise<
   if (p === '/api/call/signal' && req.method === 'POST') {
     const to = String(b.to ?? '').toLowerCase(); const toTab = String(b.toTab ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
     const kind = String(b.kind ?? '');
-    if (!['offer', 'answer', 'ice'].includes(kind)) throw new HttpError(400, 'Unknown signal.');
+    if (!['offer', 'answer', 'ice', 'screen'].includes(kind)) throw new HttpError(400, 'Unknown signal.'); // v269: 'screen' = sharing on / off
     const body = JSON.stringify(b.body ?? null);
     if (body.length > 20000) throw new HttpError(400, 'Signal too large.');
     const m = await mine(roomId); if (m.state !== 'in') throw new HttpError(409, 'Join the call first.');
