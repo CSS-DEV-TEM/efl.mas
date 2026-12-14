@@ -41,7 +41,7 @@ export const useShell = () => {
 const SRC_NAME: Record<string, string> = { plan: 'Weekly plan', zmmbe: 'ZMMBE', kfc: 'ZMMBE KFC', pfc: 'ZMMBE PFC', plant: 'PLANT report', trr: 'TRR', dispatch: 'a dispatch' };
 
 /** Every page needs a signed-in user: without one the login screen opens straight away (`allowGuest` is no longer used). */
-export default function Shell({ children, admin, allowGuest }: { children: React.ReactNode; admin?: boolean; allowGuest?: boolean }) {
+export default function Shell({ children, admin, allowGuest, bare }: { children: React.ReactNode; admin?: boolean; allowGuest?: boolean; /** v269: no menu / top bar (the desktop Messenger app) */ bare?: boolean }) {
   const router = useRouter();
   const path = usePathname();
   const [user, setUser] = useState<User | null>(null);
@@ -58,7 +58,7 @@ export default function Shell({ children, admin, allowGuest }: { children: React
 
   useEffect(() => {
     const s = getSession();
-    if (!s) { router.replace('/login/'); return; }
+    if (!s) { if (bare) { try { sessionStorage.setItem('mas-next', path || '/'); } catch { /* private */ } } router.replace('/login/'); return; }
     if (admin && s.user.role !== 'admin') { router.replace('/'); return; }
     // the system open on this device must be one the user has (else their own one)
     const ds = userDivs(s.user);
@@ -245,6 +245,15 @@ export default function Shell({ children, admin, allowGuest }: { children: React
   ];
   const here = nav.find((n) => isOn(n.href, path))?.label ?? '';
   const liveText = state === 'live' ? 'Live' : state === 'connecting' ? 'Connecting…' : 'Updates on activity';
+
+  // v269: the desktop Messenger app — the page alone, with the live hub, presence, calls and toasts
+  if (bare) return (
+    <ShellCtx.Provider value={{ user, guest, live: state, online, subscribe, toast }}>
+      <div className="mini-app">{children}</div>
+      {user && !guest && <CallDock subscribe={subscribe} live={state} toast={toast} />}
+      <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}</div>
+    </ShellCtx.Provider>
+  );
 
   return (
     <ShellCtx.Provider value={{ user, guest, live: state, online, subscribe, toast }}>

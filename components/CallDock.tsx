@@ -15,7 +15,7 @@ import { MicChain, NC_HINT, NC_LABEL, keepNcMode, ncMode, type NcMode } from '@/
 
 type Member = { username: string; tab: string | null; state: string };
 type Call = { id: string; at: string; by: string; ended: boolean; members: Member[] };
-type Sig = { id: number; room: string; from: string; fromTab: string; kind: 'offer' | 'answer' | 'ice' | 'bye'; body: unknown };
+type Sig = { id: number; room: string; from: string; fromTab: string; kind: 'offer' | 'answer' | 'ice' | 'bye' | 'screen'; body: unknown };
 type State = { rings: Call[]; call: Call | null; elsewhere: boolean; last: number; sigs: Sig[] };
 type Peer = { pc: RTCPeerConnection; user: string; tab: string; audio: HTMLAudioElement; queue: RTCIceCandidateInit[]; status: string; stop?: () => void };
 
@@ -62,6 +62,14 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   const [turn, setTurn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [nc, setNc] = useState<NcMode>('ai'); // v268: noise cancellation
+  // v269: screen share (view only) — every peer gets a video lane at the start; sharing only puts a track on it
+  const [sharing, setSharing] = useState(false);
+  const [viewing, setViewing] = useState<{ key: string; user: string } | null>(null);
+  const [vidTick, setVidTick] = useState(0);
+  const [svHidden, setSvHidden] = useState(false); // the viewer closed with ✕ (the share goes on)
+  const screen = useRef<MediaStreamTrack | null>(null);
+  const vids = useRef(new Map<string, MediaStream>());
+  const vidEl = useRef<HTMLVideoElement | null>(null);
   useEffect(() => { setNc(ncMode()); }, []);
 
   const callRef = useRef<Call | null>(null); callRef.current = call;
@@ -106,11 +114,13 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     try { p.pc.close(); } catch { /* closed */ }
     p.audio.srcObject = null; p.audio.remove();
     peers.current.delete(key); meters.current = meters.current.filter((m) => m.key !== key);
+    vids.current.delete(key); setViewing((v) => (v?.key === key ? null : v));
     setStatus((s) => { const n = { ...s }; delete n[key]; return n; });
   };
   const hangUpLocal = useCallback(() => {
     for (const k of Array.from(peers.current.keys())) closePeer(k);
     mic.current?.close(); mic.current = null;
+    screen.current?.stop(); screen.current = null; setSharing(false); setViewing(null); vids.current.clear();
     meters.current = []; setCall(null); setMuted(false); setAdding(false); setSmall(false); setStatus({});
   }, []);
 
@@ -122,9 +132,13 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     const p: Peer = { pc, user, tab, audio, queue: [], status: 'connecting' };
     const out = mic.current?.out; out?.getTracks().forEach((t) => pc.addTrack(t, out));
     pc.onicecandidate = (e) => { if (e.candidate) void signal(room, user, tab, 'ice', e.candidate.toJSON()); };
-    pc.ontrack = (e) => { const st = e.streams[0] ?? new MediaStream([e.track]); audio.srcObject = st; void audio.play().catch(() => {}); meter(user, st); };
+    pc.ontrack = (e) => {
+      if (e.track.kind === 'video') { vids.current.set(key, new MediaStream([e.track])); setVidTick((n) => n + 1); return; }
+      const st = e.streams[0] ?? new MediaStream([e.track]); audio.srcObject = st; void audio.play().catch(() => {}); meter(user, st);
+    };
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState; p.status = st;
+      if (st === 'connected' && screen.current) void signal(room, user, tab, 'screen', { on: true });
       setStatus((s) => ({ ...s, [key]: st }));
       if (st === 'failed') toast(`Could not reach ${nameOf(who(user), user)} — a firewall may block the call${turn ? '' : ' (ask the admin to switch on the TURN relay)'}.`);
     };
@@ -134,6 +148,10 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   };
   const offerTo = async (room: string, user: string, tab: string) => {
     const p = peerFor(room, user, tab);
+    if (!p.pc.getTransceivers().some((t) => t.receiver.track.kind === 'video')) {
+      const t = p.pc.addTransceiver('video', { direction: 'sendrecv' });
+      if (screen.current) await t.sender.replaceTrack(screen.current);
+    }
     const o = await p.pc.createOffer(); await p.pc.setLocalDescription(o);
     await signal(room, user, tab, 'offer', p.pc.localDescription?.toJSON());
   };
@@ -174,6 +192,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
             const p = peerFor(room, sg.from, sg.fromTab);
             await p.pc.setRemoteDescription(sg.body as RTCSessionDescriptionInit);
             for (const c of p.queue.splice(0)) await p.pc.addIceCandidate(c).catch(() => {});
+            for (const t of p.pc.getTransceivers()) if (t.receiver.track.kind === 'video') { t.direction = 'sendrecv'; if (screen.current) await t.sender.replaceTrack(screen.current).catch(() => {}); }
             const a = await p.pc.createAnswer(); await p.pc.setLocalDescription(a);
             await signal(room, sg.from, sg.fromTab, 'answer', p.pc.localDescription?.toJSON());
           } else if (sg.kind === 'answer') {
@@ -183,6 +202,11 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
             if (p?.pc.remoteDescription) await p.pc.addIceCandidate(sg.body as RTCIceCandidateInit).catch(() => {});
             else if (p) p.queue.push(sg.body as RTCIceCandidateInit);
           } else if (sg.kind === 'bye') closePeer(key);
+          else if (sg.kind === 'screen') {
+            const on = !!(sg.body as { on?: boolean } | null)?.on;
+            if (on) { setViewing({ key, user: sg.from }); setSvHidden(false); toast(`📺 ${nameOf(who(sg.from), sg.from)} is sharing their screen`); }
+            else setViewing((v) => (v?.key === key ? null : v));
+          }
         } catch { /* a bad note: the next poll carries on */ }
       }
       if (!since.current) since.current = r.last;
@@ -206,6 +230,8 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   useEffect(() => { document.documentElement.classList.toggle('in-call', !!call); return () => document.documentElement.classList.remove('in-call'); }, [call]);
   // ---- ring sounds and the call clock
   const ringing = rings.length > 0 && !call;
+  // v269: the desktop Messenger app listens for these (brings its window up, Windows notice)
+  useEffect(() => { window.dispatchEvent(new CustomEvent('mas-call-state', { detail: { ringing, from: ringing ? rings[0]?.by ?? '' : '', inCall: !!call } })); }, [ringing, rings, call]);
   useEffect(() => { if (!ringing) return; const stop = tone('ring'); try { navigator.vibrate?.([300, 200, 300]); } catch { /* none */ } return stop; }, [ringing]);
   const waiting = !!call && call.by === me && !call.members.some((m) => m.username !== me && m.state === 'in') && call.members.some((m) => m.state === 'ringing');
   useEffect(() => { if (!waiting) return; return tone('back'); }, [waiting]);
@@ -241,6 +267,27 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   };
   const decline = async (c: Call) => { setRings((r) => r.filter((x) => x.id !== c.id)); await api('/api/call/decline', { method: 'POST', body: { tab: tabId(), room: c.id } }).catch(() => {}); };
   const hangUp = async () => { const c = callRef.current; hangUpLocal(); if (c) await api('/api/call/leave', { method: 'POST', body: { tab: tabId(), room: c.id } }).catch(() => {}); };
+  const videoSenders = () => Array.from(peers.current.values()).flatMap((p) => p.pc.getTransceivers().filter((t) => t.receiver.track.kind === 'video').map((t) => ({ p, s: t.sender })));
+  const stopShare = async () => {
+    const c = callRef.current; const tr = screen.current; screen.current = null; setSharing(false);
+    for (const { p, s } of videoSenders()) { await s.replaceTrack(null).catch(() => {}); if (c) void signal(c.id, p.user, p.tab, 'screen', { on: false }); }
+    tr?.stop();
+  };
+  const startShare = async () => {
+    const c = callRef.current; if (!c) return;
+    let st: MediaStream;
+    try { st = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 20 }, width: { max: 1920 }, height: { max: 1080 } }, audio: false }); }
+    catch { return; } // the person closed the picker
+    const tr = st.getVideoTracks()[0]; if (!tr) return;
+    try { tr.contentHint = 'detail'; } catch { /* old browser */ }
+    tr.onended = () => { void stopShare(); }; // the browser's own "Stop sharing" button
+    screen.current = tr; setSharing(true);
+    for (const { p, s } of videoSenders()) {
+      await s.replaceTrack(tr).catch(() => {});
+      try { const prm = s.getParameters(); prm.encodings = prm.encodings?.length ? prm.encodings : [{}]; prm.encodings[0].maxBitrate = 2_500_000; await s.setParameters(prm); } catch { /* the browser chooses */ }
+      void signal(c.id, p.user, p.tab, 'screen', { on: true });
+    }
+  };
   const toggleMute = () => { const on = !muted; if (mic.current) mic.current.muted = on; setMuted(on); };
   const changeNc = async (m: NcMode) => {
     keepNcMode(m); setNc(m);
@@ -263,6 +310,13 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     window.addEventListener('pagehide', bye);
     return () => window.removeEventListener('pagehide', bye);
   }, []);
+
+  // v269: the shared screen goes in the viewer's <video>
+  useEffect(() => {
+    const el = vidEl.current; if (!el) return;
+    const st = viewing ? vids.current.get(viewing.key) ?? null : null;
+    if (el.srcObject !== st) { el.srcObject = st; if (st) void el.play().catch(() => {}); }
+  }, [viewing, vidTick]);
 
   if (typeof document === 'undefined') return null;
   const ring = rings[0];
@@ -313,6 +367,8 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
             </li>
           ))}
         </ul>
+        {viewing && svHidden && <div className="cp-sharing see" role="status"><i aria-hidden />{nameOf(who(viewing.user), viewing.user)} is sharing<button type="button" onClick={() => setSvHidden(false)}>View</button></div>}
+        {sharing && <div className="cp-sharing" role="status"><i aria-hidden />You are sharing your screen<button type="button" onClick={() => { void stopShare(); }}>Stop</button></div>}
         {adding && (
           <div className="cp-add">
             <small>Add someone ({MAX_IN_CALL} at most)</small>
@@ -331,6 +387,10 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
               : <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>}
             <span>{muted ? 'Unmute' : 'Mute'}</span>
           </button>
+          <button type="button" className={`cp-btn share${sharing ? ' on' : ''}`} disabled={!anyOn && !sharing} onClick={() => { void (sharing ? stopShare() : startShare()); }} aria-pressed={sharing} title={sharing ? 'Stop sharing your screen' : 'Share your screen (they can see, not control)'}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" />{sharing ? <path d="M9 8l6 5M15 8l-6 5" /> : <path d="M12 13V8M9.5 10.5 12 8l2.5 2.5" />}</svg>
+            <span>{sharing ? 'Stop share' : 'Share'}</span>
+          </button>
           <button type="button" className={`cp-btn${adding ? ' on' : ''}`} disabled={!canAdd} onClick={() => setAdding((a) => !a)} title="Add someone">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><circle cx="9" cy="8" r="4" /><path d="M2 21c.7-3.6 3.5-6 7-6s6.3 2.4 7 6M19 8v6M16 11h6" /></svg><span>Add</span>
           </button>
@@ -340,5 +400,17 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
         </div>
       </section>
     ))}
+    {call && viewing && !svHidden && (
+      <section className="screen-view" aria-label={`${nameOf(who(viewing.user), viewing.user)}'s screen`}>
+        <header>
+          <span className="sv-dot" aria-hidden />
+          <b>{nameOf(who(viewing.user), viewing.user)}&apos;s screen</b>
+          <small>view only</small>
+          <button type="button" onClick={() => { void vidEl.current?.requestFullscreen?.().catch(() => {}); }} title="Full screen" aria-label="Full screen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg></button>
+          <button type="button" onClick={() => setSvHidden(true)} title="Hide (open again from the call)" aria-label="Hide the shared screen">✕</button>
+        </header>
+        <video ref={vidEl} autoPlay muted playsInline />
+      </section>
+    )}
   </>, document.body);
 }

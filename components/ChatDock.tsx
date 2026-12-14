@@ -19,10 +19,15 @@ type Unread = { total: number; by: Record<string, number>; last: Record<string, 
 const hhmm = (iso: string) => { const d = new Date(iso); const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { day: '2-digit', month: 'short' })} ${t}`; };
 const ago = (iso: string | null) => { if (!iso) return 'never signed in'; const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000); return m < 60 ? `seen ${m} min ago` : m < 1440 ? `seen ${Math.round(m / 60)} h ago` : `seen ${Math.round(m / 1440)} d ago`; };
 
-export default function ChatDock({ subscribe, live, toast }: { subscribe: (fn: (m: LiveMessage) => void) => () => void; live: LiveState; toast: (t: string) => void }) {
+export default function ChatDock({ subscribe, live, toast, inline, onUnread, onMessage }: {
+  subscribe: (fn: (m: LiveMessage) => void) => () => void; live: LiveState; toast: (t: string) => void;
+  /** v269: the Messenger page — the panel is the page, always open, no button */
+  inline?: boolean; onUnread?: (total: number) => void; onMessage?: (title: string, body: string) => void;
+}) {
   const me = getSession()?.user.username ?? '';
   const people = usePeople();
-  const [open, setOpen] = useState(false);
+  const [open, setOpenRaw] = useState(!!inline);
+  const setOpen = useCallback((v: boolean | ((o: boolean) => boolean)) => { if (!inline) setOpenRaw(v); }, [inline]);
   const [peer, setPeer] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [seen, setSeen] = useState(0);
@@ -65,8 +70,12 @@ export default function ChatDock({ subscribe, live, toast }: { subscribe: (fn: (
       setUn(u);
       const l = u.last[chat];
       if (l) toast(`💬 ${chat === '*' ? 'Everyone · ' : ''}${nameOf(people.find((p) => p.username === from), from)}: ${l.body}`);
+      if (l) onMessage?.(`${nameOf(people.find((p) => p.username === from), from)}${chat === '*' ? ' · Everyone' : ''}`, l.body);
     }).catch(() => {});
-  }), [subscribe, me, loadChat, toast, people]);
+    // v269: the Messenger app also tells Windows when the open chat gets a message while the window is hidden
+    if (peerRef.current === chat && document.visibilityState !== 'visible') { const l = String(m.body ?? ''); onMessage?.(nameOf(people.find((p) => p.username === from), from), l || 'New message'); }
+  }), [subscribe, me, loadChat, toast, people, onMessage]);
+  useEffect(() => { onUnread?.(un.total); }, [un.total, onUnread]);
   // an open chat with no hub: ask every 6 s
   useEffect(() => {
     if (!open || !peer) return;
@@ -98,16 +107,9 @@ export default function ChatDock({ subscribe, live, toast }: { subscribe: (fn: (
   const who = (u: string): Person | undefined => people.find((p) => p.username === u);
   const cur = peer && peer !== '*' ? who(peer) : undefined;
 
-  return (
-    <>
-      <button type="button" className={`chat-btn${un.total ? ' has' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Chat${un.total ? ` — ${un.total} new` : ''}`} title={`Chat · ${onlineN} online`}>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /><path d="M8.5 11h7M8.5 14h4" /></svg>
-        {un.total > 0 && <b className="chat-badge">{un.total > 99 ? '99+' : un.total}</b>}
-      </button>
-      {/* the panel goes on <body>: the top bar's glass (backdrop-filter) would hold a fixed panel inside the bar */}
-      {open && createPortal(<>
-        <div className="chat-scrim" onClick={() => setOpen(false)} aria-hidden />
+  const panel = (
         <aside className="chat-panel" aria-label="Chat">
+
           {!peer ? (
             <>
               <header className="chat-head">
@@ -198,7 +200,19 @@ export default function ChatDock({ subscribe, live, toast }: { subscribe: (fn: (
             </>
           )}
         </aside>
+  );
+  const body = (
+    <>
+      <button type="button" className={`chat-btn${un.total ? ' has' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Chat${un.total ? ` — ${un.total} new` : ''}`} title={`Chat · ${onlineN} online`}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /><path d="M8.5 11h7M8.5 14h4" /></svg>
+        {un.total > 0 && <b className="chat-badge">{un.total > 99 ? '99+' : un.total}</b>}
+      </button>
+      {/* the panel goes on <body>: the top bar's glass (backdrop-filter) would hold a fixed panel inside the bar */}
+      {open && createPortal(<>
+        <div className="chat-scrim" onClick={() => setOpen(false)} aria-hidden />
+        {panel}
       </>, document.body)}
     </>
   );
+  return inline ? panel : body;
 }
