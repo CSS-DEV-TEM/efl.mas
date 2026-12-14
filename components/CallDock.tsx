@@ -11,6 +11,7 @@ import { API_URL, api, getDiv, getSession } from '@/lib/api';
 import type { LiveMessage, LiveState } from '@/lib/live';
 import { nameOf, usePeople, type Person } from '@/lib/people';
 import Avatar from './Avatar';
+import { MicChain, NC_HINT, NC_LABEL, keepNcMode, ncMode, type NcMode } from '@/lib/noise';
 
 type Member = { username: string; tab: string | null; state: string };
 type Call = { id: string; at: string; by: string; ended: boolean; members: Member[] };
@@ -60,11 +61,13 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   const [status, setStatus] = useState<Record<string, string>>({});
   const [turn, setTurn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const [nc, setNc] = useState<NcMode>('ai'); // v268: noise cancellation
+  useEffect(() => { setNc(ncMode()); }, []);
 
   const callRef = useRef<Call | null>(null); callRef.current = call;
   const since = useRef(0);
   const peers = useRef(new Map<string, Peer>());
-  const local = useRef<MediaStream | null>(null);
+  const mic = useRef<MicChain | null>(null); // v268: the microphone through noise cancellation; mic.out is what is sent
   const ice = useRef<RTCIceServer[] | null>(null);
   const levels = useRef(new Map<string, HTMLElement>());
   const actx = useRef<AudioContext | null>(null);
@@ -107,7 +110,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   };
   const hangUpLocal = useCallback(() => {
     for (const k of Array.from(peers.current.keys())) closePeer(k);
-    local.current?.getTracks().forEach((t) => t.stop()); local.current = null;
+    mic.current?.close(); mic.current = null;
     meters.current = []; setCall(null); setMuted(false); setAdding(false); setSmall(false); setStatus({});
   }, []);
 
@@ -117,7 +120,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     const pc = new RTCPeerConnection({ iceServers: ice.current ?? [{ urls: 'stun:stun.cloudflare.com:3478' }] });
     const audio = document.createElement('audio'); audio.autoplay = true; audio.setAttribute('playsinline', ''); audio.style.display = 'none'; document.body.appendChild(audio);
     const p: Peer = { pc, user, tab, audio, queue: [], status: 'connecting' };
-    local.current?.getTracks().forEach((t) => pc.addTrack(t, local.current!));
+    const out = mic.current?.out; out?.getTracks().forEach((t) => pc.addTrack(t, out));
     pc.onicecandidate = (e) => { if (e.candidate) void signal(room, user, tab, 'ice', e.candidate.toJSON()); };
     pc.ontrack = (e) => { const st = e.streams[0] ?? new MediaStream([e.track]); audio.srcObject = st; void audio.play().catch(() => {}); meter(user, st); };
     pc.onconnectionstatechange = () => {
@@ -137,10 +140,11 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
 
   const prepare = async () => {
     if (!ice.current) { try { const r = await api<{ iceServers: RTCIceServer[]; turn: boolean }>('/api/call/ice'); ice.current = r.iceServers; setTurn(r.turn); } catch { ice.current = [{ urls: 'stun:stun.cloudflare.com:3478' }]; } }
-    if (!local.current) {
-      try { local.current = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false }); }
+    if (!mic.current) {
+      try { mic.current = await MicChain.open(ncMode()); }
       catch { throw new Error('Allow the microphone for this site (the 🎤 / 🔒 sign in the address bar), then try again.'); }
-      meter(me, local.current);
+      setNc(mic.current.mode);
+      meter(me, mic.current.out); // the glow follows the cleaned voice
     }
   };
 
@@ -198,6 +202,8 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     if (to.includes(me)) void poll();
   }), [subscribe, me, poll]);
 
+  // v268: during a call the moving backgrounds rest, so a slow PC keeps its CPU for the voice (noise cancellation)
+  useEffect(() => { document.documentElement.classList.toggle('in-call', !!call); return () => document.documentElement.classList.remove('in-call'); }, [call]);
   // ---- ring sounds and the call clock
   const ringing = rings.length > 0 && !call;
   useEffect(() => { if (!ringing) return; const stop = tone('ring'); try { navigator.vibrate?.([300, 200, 300]); } catch { /* none */ } return stop; }, [ringing]);
@@ -218,7 +224,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
       await prepare();
       const r = await api<{ call: Call }>('/api/call/start', { method: 'POST', body: { tab: tabId(), to } });
       setCall(r.call); setSmall(false);
-    } catch (e) { local.current?.getTracks().forEach((t) => t.stop()); local.current = null; toast(e instanceof Error ? e.message : 'Could not start the call.'); }
+    } catch (e) { mic.current?.close(); mic.current = null; toast(e instanceof Error ? e.message : 'Could not start the call.'); }
     finally { setBusy(false); }
   }, [toast]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const h = (e: Event) => { const to = (e as CustomEvent<{ to: string[] }>).detail?.to ?? []; void start(to); }; window.addEventListener('mas-call', h); return () => window.removeEventListener('mas-call', h); }, [start]);
@@ -230,12 +236,19 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
       setCall(r.call); setRings([]); setSmall(false);
       // I came later: I call the ones already in
       for (const m of r.call.members) if (m.username !== me && m.state === 'in' && m.tab) await offerTo(c.id, m.username, m.tab);
-    } catch (e) { local.current?.getTracks().forEach((t) => t.stop()); local.current = null; toast(e instanceof Error ? e.message : 'Could not answer.'); }
+    } catch (e) { mic.current?.close(); mic.current = null; toast(e instanceof Error ? e.message : 'Could not answer.'); }
     finally { setBusy(false); }
   };
   const decline = async (c: Call) => { setRings((r) => r.filter((x) => x.id !== c.id)); await api('/api/call/decline', { method: 'POST', body: { tab: tabId(), room: c.id } }).catch(() => {}); };
   const hangUp = async () => { const c = callRef.current; hangUpLocal(); if (c) await api('/api/call/leave', { method: 'POST', body: { tab: tabId(), room: c.id } }).catch(() => {}); };
-  const toggleMute = () => { const on = !muted; local.current?.getAudioTracks().forEach((t) => { t.enabled = !on; }); setMuted(on); };
+  const toggleMute = () => { const on = !muted; if (mic.current) mic.current.muted = on; setMuted(on); };
+  const changeNc = async (m: NcMode) => {
+    keepNcMode(m); setNc(m);
+    if (!mic.current) return;
+    const got = await mic.current.setMode(m);
+    setNc(got);
+    if (got !== m) toast('AI noise cancellation could not start on this PC — Standard is on.');
+  };
   const invite = async (u: string) => {
     const c = callRef.current; if (!c) return;
     try { const r = await api<{ call: Call }>('/api/call/invite', { method: 'POST', body: { tab: tabId(), room: c.id, to: [u] } }); setCall(r.call); setAdding(false); }
@@ -255,7 +268,8 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   const ring = rings[0];
   const others = call ? call.members.filter((m) => m.username !== me && m.state !== 'declined' && m.state !== 'missed' && m.state !== 'left') : [];
   const anyOn = Object.values(status).includes('connected');
-  const title = !call ? '' : waiting ? 'Calling…' : anyOn ? `Voice call · ${mmss(secs)}` : 'Connecting…';
+  const allFailed = Object.keys(status).length > 0 && Object.values(status).every((x) => x === 'failed');
+  const title = !call ? '' : waiting ? 'Calling…' : anyOn ? `Voice call · ${mmss(secs)}` : allFailed ? 'Could not connect' : 'Connecting…';
   const canAdd = call && call.members.filter((m) => m.state === 'in' || m.state === 'ringing').length < MAX_IN_CALL;
   const addable = people.filter((p) => p.username !== me && !call?.members.some((m) => m.username === p.username && (m.state === 'in' || m.state === 'ringing'))).sort((a, b) => Number(b.online) - Number(a.online));
   const stateOf = (m: Member) => m.state === 'ringing' ? 'Ringing…' : (() => { const st = status[`${m.username}|${m.tab}`]; return st === 'connected' ? 'Connected' : st === 'failed' ? 'Could not connect' : 'Connecting…'; })();
@@ -305,6 +319,12 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
             <ul>{addable.slice(0, 12).map((p) => <li key={p.username}><button type="button" onClick={() => { void invite(p.username); }}><Avatar src={p.avatar} name={p.display || p.username} size={28} online={p.online} /><span>{p.display || p.username}</span></button></li>)}</ul>
           </div>
         )}
+        <div className="cp-nc" role="radiogroup" aria-label="Noise cancellation">
+          <span aria-hidden>🎧 Noise</span>
+          {(['ai', 'std', 'off'] as NcMode[]).map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={nc === m} className={nc === m ? 'on' : ''} title={NC_HINT[m]} onClick={() => { void changeNc(m); }}>{m === 'ai' && <i aria-hidden />}{NC_LABEL[m]}</button>
+          ))}
+        </div>
         <div className="cp-acts">
           <button type="button" className={`cp-btn${muted ? ' on' : ''}`} onClick={toggleMute} aria-pressed={muted} title={muted ? 'Unmute' : 'Mute'}>
             {muted ? <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M3 3l18 18M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.7M19 11a7 7 0 0 1-1.2 3.9M5 11a7 7 0 0 0 11.3 5.5M12 18v3" /></svg>
