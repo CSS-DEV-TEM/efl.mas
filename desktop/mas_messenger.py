@@ -1,8 +1,9 @@
 """
 MAS Messenger - desktop app for the MAS Automate Pick system (Windows 10 / 11).
 
-Chat, voice calls (1:1 and group up to 4) and screen share (view only) in one small window.
-It opens the system's own /messenger/ page in Microsoft Edge WebView2 (already part of Windows 10/11),
+Chat, voice calls (1:1 and group up to 4) and screen share (view only) in one small window - and, from v270,
+the whole MAS system in the same app ("System" button / tray -> Full system; "Messenger" goes back).
+It opens the system's own pages in Microsoft Edge WebView2 (already part of Windows 10/11),
 so everything goes through the same system API, the same sign-in and the same rules as the website.
 
 What this file adds on top of the page:
@@ -29,7 +30,9 @@ import uuid
 
 APP_NAME = 'MAS Messenger'
 APP_ID = 'MASMessenger'
-VERSION = '1.0 (v269)'
+VERSION = '1.1 (v270)'
+TITLES = {'messenger': 'MAS Messenger', 'full': 'MAS Automate Pick'}
+SIZES = {'messenger': (430, 740), 'full': (1280, 820)}
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), APP_ID)
 CONFIG = os.path.join(HERE, 'config.json')
@@ -138,12 +141,14 @@ def set_autostart(on: bool) -> None:
 
 # ---------------------------------------------------------------- the app
 class App:
-    def __init__(self, site: str, start_hidden: bool) -> None:
+    def __init__(self, site: str, start_hidden: bool, mode: str = 'messenger') -> None:
         self.site = site
+        self.mode = mode if mode in TITLES else 'messenger'
         self.start_hidden = start_hidden
         self.window = None  # webview.Window
         self.tray = None  # pystray.Icon
         self.visible = not start_hidden
+        self.minimized = False
         self.quitting = False
         self.lock = threading.Lock()
         # given by the page after sign-in (kept in memory only)
@@ -157,13 +162,46 @@ class App:
         self.sig_since = 0
 
     # ---- window
+    def url_for(self, mode: str) -> str:
+        return self.site + ('/' if mode == 'full' else '/messenger/')
+
+    def set_mode(self, mode: str) -> None:
+        """Messenger (small window) or the whole system (big window) - same sign-in, same app."""
+        mode = mode if mode in TITLES else 'messenger'
+        w = self.window
+        if not w:
+            return
+        try:
+            if mode != self.mode:
+                self.mode = mode
+                save_config({'mode': mode})
+                w.set_title(TITLES[mode])
+                if mode == 'full':
+                    w.resize(*SIZES['full'])
+                    w.maximize()
+                else:
+                    w.restore()
+                    w.resize(*SIZES['messenger'])
+                w.load_url(self.url_for(mode))
+            self.show()
+        except Exception as e:
+            log('mode:', e)
+
+    def reload(self) -> None:
+        try:
+            if self.window:
+                self.window.evaluate_js('location.reload()')
+        except Exception as e:
+            log('reload:', e)
+
     def show(self) -> None:
         w = self.window
         if not w:
             return
         try:
             w.show()
-            w.restore()
+            if self.minimized:  # un-minimize only - a maximized full system stays maximized
+                w.restore()
             w.on_top = True  # come to the front, then behave normally again
             threading.Timer(1.2, lambda: setattr(w, 'on_top', False)).start()
             self.visible = True
@@ -227,7 +265,11 @@ class App:
             set_autostart(not autostart_on())
 
         menu = pystray.Menu(
-            pystray.MenuItem('Open MAS Messenger', lambda i, it: self.show(), default=True),
+            pystray.MenuItem('Open', lambda i, it: self.show(), default=True),
+            pystray.MenuItem('Messenger', lambda i, it: self.set_mode('messenger'), checked=lambda it: self.mode == 'messenger', radio=True),
+            pystray.MenuItem('Full system', lambda i, it: self.set_mode('full'), checked=lambda it: self.mode == 'full', radio=True),
+            pystray.MenuItem('Reload', lambda i, it: self.reload()),
+            pystray.Menu.SEPARATOR,
             pystray.MenuItem('Start with Windows', toggle_auto, checked=lambda it: autostart_on()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(f'Version {VERSION}', None, enabled=False),
@@ -316,6 +358,11 @@ class Bridge:
         self._app.set_badge(n)
         return True
 
+    def mode(self, m: str) -> bool:
+        # from a pywebview thread; the window calls go to the UI thread
+        threading.Thread(target=self._app.set_mode, args=(str(m or ''),), daemon=True).start()
+        return True
+
     def signout(self) -> bool:
         a = self._app
         a.token = a.user = ''
@@ -328,7 +375,7 @@ class Bridge:
             h = ctypes.windll.user32.GetForegroundWindow()
             buf = ctypes.create_unicode_buffer(256)
             ctypes.windll.user32.GetWindowTextW(h, buf, 256)
-            return APP_NAME in buf.value
+            return any(t in buf.value for t in TITLES.values())
         except Exception:
             return False
 
@@ -347,6 +394,16 @@ def icon_image(new: bool):
     return _ICONS[new]
 
 
+def save_config(changes: dict) -> None:
+    cfg = load_config()
+    cfg.update(changes)
+    try:
+        with open(CONFIG, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, indent=2)
+    except OSError as e:
+        log('config:', e)
+
+
 def ask_site() -> str:
     """First start without a site address: ask once (a small Windows input box) and keep it in config.json."""
     try:
@@ -362,13 +419,7 @@ def ask_site() -> str:
     if s and not s.startswith(('https://', 'http://')):
         s = 'https://' + s
     if s:
-        cfg = load_config()
-        cfg['site'] = s
-        try:
-            with open(CONFIG, 'w', encoding='utf-8') as f:
-                json.dump(cfg, f, indent=2)
-        except OSError as e:
-            log('config:', e)
+        save_config({'site': s})
     return s
 
 
@@ -376,7 +427,8 @@ def main() -> int:
     start_hidden = '--tray' in sys.argv
     if already_running():
         return 0
-    site = site_url(load_config()) or ask_site()
+    cfg = load_config()
+    site = site_url(cfg) or ask_site()
     if not site:
         return 1
     try:
@@ -386,14 +438,20 @@ def main() -> int:
         return 1
 
     os.makedirs(os.path.join(DATA, 'webview'), exist_ok=True)
-    app = App(site, start_hidden)
-    url = site + '/messenger/'
+    # the whole system has Excel / zip / packing-list downloads: ask where to save (Downloads first)
+    webview.settings['ALLOW_DOWNLOADS'] = True
+    app = App(site, start_hidden, str(cfg.get('mode') or 'messenger'))
+    url = app.url_for(app.mode)
+    w, h = SIZES[app.mode]
     win = webview.create_window(
-        APP_NAME, url, js_api=Bridge(app), width=430, height=740, min_size=(360, 520),
-        hidden=start_hidden, text_select=True, background_color='#04060b',
+        TITLES[app.mode], url, js_api=Bridge(app), width=w, height=h, min_size=(360, 520),
+        hidden=start_hidden, maximized=app.mode == 'full' and not start_hidden, text_select=True, background_color='#04060b',
     )
     app.window = win
     win.events.closing += app.on_closing
+    win.events.minimized += lambda: setattr(app, 'minimized', True)
+    win.events.restored += lambda: setattr(app, 'minimized', False)
+    win.events.maximized += lambda: setattr(app, 'minimized', False)
 
     def started() -> None:
         listen_for_second_start(app.show)

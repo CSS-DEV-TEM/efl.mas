@@ -21,6 +21,10 @@ Install වෙන තැන: `%LOCALAPPDATA%\MASMessenger` (මේ Windows user 
 - Window එක close කළාම app එක **tray** එකේ (පහළ දකුණේ) දිගටම run වෙනවා — message / call ආවම Windows notice එකක් එනවා, call එකකදී window එක ඉස්සරහට එනවා.
 - Tray icon right-click → *Open* / *Start with Windows* / *Quit*.
 - පළමු call එකේදී microphone permission එක අහනවා → **Allow**.
+- **මුළු system එකම**: Messenger එකේ උඩ **System** button එක (නැත්නම් tray → *Full system*) → app window එකම ලොකු වෙලා Day plan, Uploads, Pick, Reports ඔක්කොම open වෙනවා (website එකේ වගේමයි). ආපහු පොඩි window එකට: උඩ bar එකේ **💬 Messenger** (නැත්නම් tray → *Messenger*). App එක අන්තිමට තිබ්බ mode එකෙන්ම ආයේ open වෙනවා.
+  - Excel / zip download කරද්දී *Save as* window එකක් එනවා (Downloads folder එක).
+  - අලුත් tab එකක open වෙන links (උදා: share links) ඔයාගේ normal browser එකේ open වෙනවා.
+  - Website update එකකට පස්සේ: tray → **Reload** (app එකේ Ctrl+Shift+R නැහැ).
 - **Screen share**: call එකක් ඇතුලේ **Share** → share කරන්න ඕනේ screen / window එක තෝරන්න. අනිත් අයට බලන්න විතරයි (control කරන්න බැහැ). නවත්වන්න *Stop share*.
 
 ## Notes
@@ -33,4 +37,4 @@ Install වෙන තැන: `%LOCALAPPDATA%\MASMessenger` (මේ Windows user 
 
 ---
 
-**English:** Install Python 3.10+ for your user (no admin), extract this folder, run `setup.bat`, enter the system's website address once. The app opens the system's `/messenger/` page in WebView2, lives in the tray, shows Windows notices for messages and calls, and supports view-only screen share inside calls. Uninstall with `%LOCALAPPDATA%\MASMessenger\app\uninstall.bat`.
+**English:** The app can also open the whole system (System button / tray → Full system; 💬 Messenger to go back). Install Python 3.10+ for your user (no admin), extract this folder, run `setup.bat`, enter the system's website address once. The app opens the system's `/messenger/` page in WebView2, lives in the tray, shows Windows notices for messages and calls, and supports view-only screen share inside calls. Uninstall with `%LOCALAPPDATA%\MASMessenger\app\uninstall.bat`.

@@ -779,3 +779,5 @@ html.msgr-on .screen-view { left: 0; top: 0; right: 0; bottom: 0; border-radius:
 .cp-sharing.see i { background: #5ff3ff; box-shadow: 0 0 8px #5ff3ff; }
 .cp-sharing.see button { border-color: rgba(95, 243, 255, .6); color: #bff9ff; }
 html.msgr-on .screen-view { z-index: 400; }
+.desk-mini { white-space: nowrap; }
+@media (max-width: 720px) { .desk-mini { font-size: 0; padding-inline: 8px; } .desk-mini::first-letter { font-size: 14px; } }
