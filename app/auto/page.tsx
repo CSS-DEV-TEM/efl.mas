@@ -285,6 +285,11 @@ function Inner() {
     catch (e) { toast(e instanceof Error ? e.message : 'Could not skip.'); }
   };
   const pill = (s: string) => ({ new: 'accent', check: 'warn', upload: 'accent', waiting: 'warn', working: 'accent', confirm: 'warn', go: 'accent', delete: 'bad', deleted: 'bad', gone: '', done: 'ok', error: 'bad', skip: '', answer: 'ok', loading: 'accent', mailpl: 'ok' } as Record<string, string>)[s] ?? '';
+  const sentBad = (m: InboxMail) => !!m.reply_at && !!m.opts?.sent && !m.opts.sent.ok && !!m.opts.sent.err;
+  const resend = async (m: InboxMail) => {
+    try { await api('/api/inbox/resend', { method: 'POST', body: { id: m.id } }); toast('Sent again — the Gmail script sends it on its next run'); void load(); }
+    catch (e) { toast(e instanceof Error ? e.message : 'Could not send again'); }
+  };
   const said = (s: string) => ({ check: 'waiting for system / plant', upload: 'confirmed — uploading', confirm: 'waiting for OK', go: 'confirmed', delete: 'to delete', deleted: 'Pick deleted', gone: 'Pick deleted', answer: 'data sent', loading: 'receiving files…', mailpl: 'PL to mail' } as Record<string, string>)[s] ?? s;
 
   return (
@@ -318,7 +323,7 @@ function Inner() {
           <div className="ea-list">{mails.map((m) => (
             <article key={m.id} className={`ea-mail s-${m.status}`}>
               <header>
-                <span className={`pill ${pill(m.status)}`}>{busy === m.id ? 'working…' : m.status === 'mailpl' && m.reply_at ? 'PL mailed' : said(m.status)}</span>
+                <span className={`pill ${sentBad(m) ? 'bad' : pill(m.status)}`}>{busy === m.id ? 'working…' : sentBad(m) ? 'Not sent' : m.status === 'mailpl' && m.reply_at ? (m.opts?.sent?.ok ? 'PL mailed ✓' : 'PL mailed') : m.status === 'mailpl' ? 'PL to mail…' : said(m.status)}</span>
                 <b>{m.subject || '(no subject)'}</b>
                 <small className="muted">{m.from_addr} · {new Date(m.at).toLocaleString()}</small>
                 {m.opts?.div && <span className={`pill ${m.opts.div === 'kreeda' ? 'warn' : ''}`}>{SYS(m.opts.div)}</span>}
@@ -326,6 +331,13 @@ function Inner() {
               <div className="ea-files">{m.files.map((f) => <span key={f.id} className={`chip${f.kind === 'pl' ? ' ea-pl' : f.kind === 'rep' ? ' ea-rep' : ''}`}>{f.kind === 'pl' ? '📦 ' : f.kind === 'rep' ? '📋 ' : ''}{f.name}</span>)}</div>
               {!!m.picks?.length && <div className="small">{m.picks.map((x) => <span key={x.rid} className="ea-pick">Pick ID <b className="mono">{x.pick_id || '—'}</b> <span className="mono muted">{x.rid}</span></span>)}</div>}
               {m.note && <div className="small muted">{m.note}</div>}
+              {sentBad(m) && <div className="notice bad small">Gmail did not send it: {m.opts?.sent?.err}</div>}
+              {canRun && m.reply_at && ['mailpl', 'compose'].includes(m.status) && (
+                <div className="row small">
+                  <button className="btn sm" disabled={busy === m.id} onClick={() => void resend(m)} title="The Gmail script sends it again on its next run (within a few minutes)">↻ Send again</button>
+                  {!m.opts?.sent && <span className="muted">Did it not arrive? The Gmail script only says “sent” — make the script again (Settings → Email auto) to see Gmail&apos;s own errors here.</span>}
+                </div>
+              )}
               {m.opts?.err && (m.status === 'check' || m.status === 'confirm') && <div className="notice warn small">Last reply not understood: {m.opts.err}</div>}
               {m.link && <div className="small ea-link"><a href={m.link} target="_blank" rel="noreferrer">Packing List link</a> <button className="btn sm" onClick={() => { void navigator.clipboard?.writeText(m.link!); toast('Link copied'); }}>Copy</button>{m.reply_at ? <span className="muted"> · replied {new Date(m.reply_at).toLocaleString()}</span> : <span className="muted"> · reply on the next Gmail script run</span>}</div>}
               {logs[m.id] && <details className="sp-more" open={busy === m.id}><summary>Steps</summary><ol className="ea-log">{logs[m.id].map((s, i) => <li key={i}>{s}</li>)}</ol></details>}

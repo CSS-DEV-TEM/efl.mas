@@ -9,7 +9,7 @@ import Shell, { useShell } from '@/components/Shell';
 import { api } from '@/lib/api';
 import { usePeople } from '@/lib/people';
 
-type Sent = { id: number; at: string; by: string; subject: string; to: string[]; text: string; sentAt: string | null; files: { name: string; size: number }[] };
+type Sent = { id: number; at: string; by: string; subject: string; to: string[]; text: string; sentAt: string | null; sendErr?: string | null; files: { name: string; size: number }[] };
 type F = { name: string; mime: string; b64: string; size: number };
 const MAX = 7 * 1024 * 1024;
 const kb = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -29,6 +29,10 @@ function Inner() {
   const fileIn = useRef<HTMLInputElement>(null);
   const can = user.role !== 'viewer';
 
+  const resend = async (id: number) => {
+    try { await api('/api/inbox/resend', { method: 'POST', body: { id } }); toast('Sent again — the Gmail script sends it on its next run'); void load(); }
+    catch (e) { toast(e instanceof Error ? e.message : 'Could not send again'); }
+  };
   const load = useCallback(async () => { try { const r = await api<{ mails: Sent[]; script: string | null }>('/api/mail/sent'); setSent(r.mails); setScript(r.script); } catch { /* later */ } }, []);
   useEffect(() => { void load(); const t = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 30e3); return () => clearInterval(t); }, [load]);
 
@@ -111,7 +115,8 @@ function Inner() {
             <ul>
               {sent.map((m) => (
                 <li key={m.id}>
-                  <div className="ms-top"><b>{m.subject}</b><span className={`pill ${m.sentAt ? 'ok' : 'warn'}`}>{m.sentAt ? `Sent ${when(m.sentAt)}` : 'Waiting for the Gmail script'}</span></div>
+                  <div className="ms-top"><b>{m.subject}</b><span className={`pill ${m.sendErr ? 'bad' : m.sentAt ? 'ok' : 'warn'}`}>{m.sendErr ? 'Not sent' : m.sentAt ? `Sent ${when(m.sentAt)}` : 'Waiting for the Gmail script'}</span></div>
+                  {m.sendErr && <div className="notice bad small">Gmail did not send it: {m.sendErr} <button type="button" className="btn sm" onClick={() => void resend(m.id)}>↻ Send again</button></div>}
                   <small className="muted">To {m.to.join(', ')} · {when(m.at)}{m.files.length ? ` · 📎 ${m.files.map((f) => f.name).join(', ')}` : ''}</small>
                   <p>{m.text}</p>
                 </li>

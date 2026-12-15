@@ -777,7 +777,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 178; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 179; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5207,6 +5207,8 @@ type InboxOpts = {
   ask?: string; err?: string | null; reply?: string | null;
   /** v250: what the AI read in the mail's text (a hint only — the person still confirms) */
   aiHint?: AiHint | null;
+  /** v274: what the Gmail script said after sending (script v2 and later; older scripts say nothing) */
+  sent?: { at: string; ok: boolean; err?: string; tries?: number };
 };
 const optsOf = (v: unknown): InboxOpts => { try { return v ? JSON.parse(String(v)) as InboxOpts : {}; } catch { return {}; } };
 /** the Pick IDs of a mail's Picks — in the mail's system */
@@ -6249,8 +6251,35 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   }
   if (p === '/api/inbox/sent' && req.method === 'POST') {
     await inboxKeyOk(env, req);
+    // v274: the script (v2) says if Gmail really sent it — {id, v: 2, err: '' | 'why'}; an older script sends {id} only
+    const b = (await req.json().catch(() => ({}))) as { id?: number; v?: number; err?: unknown };
+    const id = Number(b.id);
+    if (Number(b.v) >= 2) {
+      const row = await env.DB.prepare('SELECT opts FROM inbox_mail WHERE id = ?').bind(id).first<{ opts: string | null }>();
+      const o = optsOf(row?.opts);
+      const err = typeof b.err === 'string' ? b.err.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      o.sent = { at: now(), ok: !err, ...(err ? { err } : {}), tries: (o.sent?.tries ?? 0) + 1 };
+      await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ?, opts = ? WHERE id = ?').bind(now(), now(), JSON.stringify(o), id).run();
+    } else await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ? WHERE id = ?').bind(now(), now(), id).run();
+    if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id }) }); } catch { /* the page reads again */ } }
+    return json({ ok: true });
+  }
+  // v274: send a Packing List / a written mail again (it did not arrive) — the Gmail script takes it on its next run
+  if (p === '/api/inbox/resend' && req.method === 'POST') {
+    const s = await requireUser(env, req, 'editor');
     const b = (await req.json().catch(() => ({}))) as { id?: number };
-    await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ? WHERE id = ?').bind(now(), now(), Number(b.id)).run();
+    const id = Number(b.id);
+    const row = await env.DB.prepare('SELECT id, status, reply_at, opts, subject, from_addr FROM inbox_mail WHERE id = ?').bind(id).first<Row>();
+    if (!row) throw new HttpError(404, 'No such mail.');
+    if (String(row.status) === 'compose' && String(row.from_addr) !== s.u && s.role !== 'admin') throw new HttpError(403, 'Only who wrote this mail (or an admin) can send it again.');
+    if (!['mailpl', 'compose', 'done'].includes(String(row.status))) throw new HttpError(400, 'Only a Packing List or a written mail can be sent again.');
+    if (!row.reply_at) return json({ ok: true, waiting: true });
+    if (String(row.status) === 'mailpl' && !(await inboxPlTo(env)).length) throw new HttpError(400, 'No Packing List addresses — add them in Settings → Email auto first.');
+    const o = optsOf(row.opts); if (o.sent) o.sent = { ...o.sent, ok: false, err: undefined };
+    await d1Retry(() => env.DB.batch([
+      env.DB.prepare('UPDATE inbox_mail SET reply_at = NULL, upd_at = ?, opts = ? WHERE id = ?').bind(now(), JSON.stringify(o), id),
+      env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `Send again: ${String(row.subject ?? '').slice(0, 120)}`),
+    ]));
     return json({ ok: true });
   }
   // v238: the planner team's addresses (Admin) — GET / POST {list}
@@ -8372,8 +8401,9 @@ async function handleSocial(env: Env, req: Request, p: string, url: URL): Promis
     const ids = rows.map((r) => Number(r.id));
     const fs = ids.length ? (await U.prepare("SELECT mail_id, name, size FROM inbox_file WHERE kind = 'cmp' AND mail_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).all<Row>()).results : [];
     const script = (await U.prepare("SELECT MAX(reply_at) at FROM inbox_mail WHERE reply_at IS NOT NULL").first<{ at: string | null }>())?.at ?? null;
-    return json({ script, mails: rows.map((r) => { let o: { to?: string[]; text?: string } = {}; try { o = JSON.parse(String(r.opts ?? '{}')); } catch { o = {}; }
-      return { id: r.id, at: r.at, by: r.from_addr, subject: r.subject, to: o.to ?? [], text: String(o.text ?? '').split('\n\n— Sent from MAS')[0].slice(0, 400), sentAt: r.reply_at ?? null, files: fs.filter((f) => f.mail_id === r.id).map((f) => ({ name: f.name, size: f.size })) }; }) });
+    return json({ script, mails: rows.map((r) => { let o: { to?: string[]; text?: string; sent?: { ok: boolean; err?: string } } = {}; try { o = JSON.parse(String(r.opts ?? '{}')); } catch { o = {}; }
+      const sendErr = r.reply_at && o.sent && !o.sent.ok && o.sent.err ? String(o.sent.err) : null; // v274: Gmail could not send it
+      return { id: r.id, at: r.at, by: r.from_addr, subject: r.subject, to: o.to ?? [], text: String(o.text ?? '').split('\n\n— Sent from MAS')[0].slice(0, 400), sentAt: sendErr ? null : r.reply_at ?? null, sendErr, files: fs.filter((f) => f.mail_id === r.id).map((f) => ({ name: f.name, size: f.size })) }; }) });
   }
   throw new HttpError(404, 'Not found.');
 }
