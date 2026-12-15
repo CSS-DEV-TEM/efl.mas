@@ -21,7 +21,9 @@ Install වෙන තැන: `%LOCALAPPDATA%\MASMessenger` (මේ Windows user 
 - Window එක close කළාම app එක **tray** එකේ (පහළ දකුණේ) දිගටම run වෙනවා — message / call ආවම Windows notice එකක් එනවා, call එකකදී window එක ඉස්සරහට එනවා.
 - Tray icon right-click → *Open* / *Start with Windows* / *Quit*.
 - පළමු call එකේදී microphone permission එක අහනවා → **Allow**.
-- **මුළු system එකම**: Messenger එකේ උඩ **System** button එක (නැත්නම් tray → *Full system*) → app window එකම ලොකු වෙලා Day plan, Uploads, Pick, Reports ඔක්කොම open වෙනවා (website එකේ වගේමයි). ආපහු පොඩි window එකට: උඩ bar එකේ **💬 Messenger** (නැත්නම් tray → *Messenger*). App එක අන්තිමට තිබ්බ mode එකෙන්ම ආයේ open වෙනවා.
+- App එක open කළාම **මුලින්ම system එකේ login** එක එනවා → sign in වුණාම මුළු system එකම (Day plan, Uploads, Pick, Reports…) website එකේ වගේමයි.
+- පොඩි chat window එකට: උඩ bar එකේ **💬 Messenger** (නැත්නම් tray → *Messenger*). ආපහු: Messenger එකේ **System** (නැත්නම් tray → *Full system*).
+- App එක ඇතුලේ system එක "light" විදිහට run වෙනවා — background animation / glass blur නැහැ, PC එක හිර වෙන්නේ නැති වෙන්න.
   - Excel / zip download කරද්දී *Save as* window එකක් එනවා (Downloads folder එක).
   - අලුත් tab එකක open වෙන links (උදා: share links) ඔයාගේ normal browser එකේ open වෙනවා.
   - Website update එකකට පස්සේ: tray → **Reload** (app එකේ Ctrl+Shift+R නැහැ).
@@ -31,7 +33,8 @@ Install වෙන තැන: `%LOCALAPPDATA%\MASMessenger` (මේ Windows user 
 
 - Microsoft Edge WebView2 Runtime Windows 10 / 11 එකේ already තියෙනවා. නැත්නම්: https://developer.microsoft.com/microsoft-edge/webview2/ (Evergreen, per-user install වෙනවා).
 - Password / token එකක් app එක disk එකට ලියන්නේ නැහැ — sign-in එක browser එකක් වගේ WebView2 profile එකේ තියෙනවා (`%LOCALAPPDATA%\MASMessenger\webview`).
-- Logs: `%LOCALAPPDATA%\MASMessenger\messenger.log`.
+- Logs: `%LOCALAPPDATA%\MASMessenger\messenger.log` (app එක හිර වුණොත් මේ file එක එවන්න).
+- අලුත් version එකක් දාද්දී setup.bat එකෙන් පරණ app එක (tray එකේ run වෙන) auto close කරනවා.
 - Office network එකෙන් පිට call වලට TURN relay (Cloudflare Worker Secrets `TURN_KEY_ID` / `TURN_KEY_TOKEN`) ඕනේ — website එකේ වගේමයි.
 - Screen share / desktop app පාවිච්චියට IT / management approval ගන්න (internal data).
 

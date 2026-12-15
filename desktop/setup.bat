@@ -49,6 +49,9 @@ if not defined PY (
 for /f "delims=" %%V in ('%PY% -c "import sys; print(sys.version.split()[0])"') do set "PYV=%%V"
 echo  [1/5] Python %PYV%  (%PY%)
 
+rem ---- an older MAS Messenger still running (tray) keeps the old version: close it first
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' OR Name='python.exe'\" | Where-Object { $_.CommandLine -like '*mas_messenger.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" >nul 2>&1
+
 rem ---- 2. copy the app
 if not exist "%APP_DIR%" mkdir "%APP_DIR%"
 for %%F in (mas_messenger.py requirements.txt icon.ico icon.png icon-new.png README.md uninstall.bat) do (
@@ -95,7 +98,7 @@ echo  [4/5] Packages installed
 rem ---- 5. shortcuts (Start menu + Desktop) and optional start with Windows
 set "PYW=%VENV%\Scripts\pythonw.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$w=New-Object -ComObject WScript.Shell; foreach($p in @([Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('Desktop'))){ $l=$w.CreateShortcut((Join-Path $p 'MAS Messenger.lnk')); $l.TargetPath='%PYW%'; $l.Arguments='\"%APP_DIR%\mas_messenger.py\"'; $l.WorkingDirectory='%APP_DIR%'; $l.IconLocation='%APP_DIR%\icon.ico'; $l.Description='MAS Messenger - chat, calls, screen share'; $l.Save() }"
+  "$w=New-Object -ComObject WScript.Shell; foreach($p in @([Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('Desktop'))){ $l=$w.CreateShortcut((Join-Path $p 'MAS Messenger.lnk')); $l.TargetPath='%PYW%'; $l.Arguments='\"%APP_DIR%\mas_messenger.py\"'; $l.WorkingDirectory='%APP_DIR%'; $l.IconLocation='%APP_DIR%\icon.ico'; $l.Description='MAS system - with chat, calls, screen share'; $l.Save() }"
 echo  [5/5] Shortcuts: Start menu + Desktop
 
 echo.

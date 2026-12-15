@@ -1,8 +1,8 @@
 """
 MAS Messenger - desktop app for the MAS Automate Pick system (Windows 10 / 11).
 
-Chat, voice calls (1:1 and group up to 4) and screen share (view only) in one small window - and, from v270,
-the whole MAS system in the same app ("System" button / tray -> Full system; "Messenger" goes back).
+The whole MAS system (it opens on the system's sign-in) with chat, voice calls (1:1 and group up to 4) and
+screen share (view only); "💬 Messenger" in the top bar / tray -> Messenger gives the small chat window.
 It opens the system's own pages in Microsoft Edge WebView2 (already part of Windows 10/11),
 so everything goes through the same system API, the same sign-in and the same rules as the website.
 
@@ -30,7 +30,7 @@ import uuid
 
 APP_NAME = 'MAS Messenger'
 APP_ID = 'MASMessenger'
-VERSION = '1.1 (v270)'
+VERSION = '1.2 (v271)'
 TITLES = {'messenger': 'MAS Messenger', 'full': 'MAS Automate Pick'}
 SIZES = {'messenger': (430, 740), 'full': (1280, 820)}
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,12 +39,11 @@ CONFIG = os.path.join(HERE, 'config.json')
 SINGLE_PORT = 47613  # only on 127.0.0.1 - a second start just shows the first window
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 
-# WebView2: let the call keep running while the window is hidden, and let the ring / voice play without a click
-os.environ.setdefault(
-    'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS',
-    '--disable-features=ElasticOverscroll --autoplay-policy=no-user-gesture-required '
-    '--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows',
-)
+# WebView2: let the ring / voice play without a click.
+# v271: no more "keep rendering while hidden / covered" flags - they kept the page drawing all the time and made
+# slower PCs stick. A call keeps running in the background anyway (Chromium never pauses live audio / WebRTC),
+# and the live hub still delivers rings while the window is hidden; the check below is the spare.
+os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--disable-features=ElasticOverscroll --autoplay-policy=no-user-gesture-required'
 
 
 def log(*a: object) -> None:
@@ -141,9 +140,9 @@ def set_autostart(on: bool) -> None:
 
 # ---------------------------------------------------------------- the app
 class App:
-    def __init__(self, site: str, start_hidden: bool, mode: str = 'messenger') -> None:
+    def __init__(self, site: str, start_hidden: bool, mode: str = 'full') -> None:
         self.site = site
-        self.mode = mode if mode in TITLES else 'messenger'
+        self.mode = mode if mode in TITLES else 'full'
         self.start_hidden = start_hidden
         self.window = None  # webview.Window
         self.tray = None  # pystray.Icon
@@ -174,7 +173,6 @@ class App:
         try:
             if mode != self.mode:
                 self.mode = mode
-                save_config({'mode': mode})
                 w.set_title(TITLES[mode])
                 if mode == 'full':
                     w.resize(*SIZES['full'])
@@ -301,7 +299,7 @@ class App:
         # a spare check only: the hidden page itself still gets rings and messages at once through the live hub
         last_unread_check = 0.0
         while not self.quitting:
-            time.sleep(30)
+            time.sleep(15)
             if self.visible or not self.token:
                 continue
             st = self.req(f'/api/call/state?tab={self.tab}&since={self.sig_since}')
@@ -440,7 +438,9 @@ def main() -> int:
     os.makedirs(os.path.join(DATA, 'webview'), exist_ok=True)
     # the whole system has Excel / zip / packing-list downloads: ask where to save (Downloads first)
     webview.settings['ALLOW_DOWNLOADS'] = True
-    app = App(site, start_hidden, str(cfg.get('mode') or 'messenger'))
+    # v271: always opens the whole system first (its sign-in page when signed out); Messenger is one click away.
+    # config.json "start": "messenger" opens the small Messenger window instead.
+    app = App(site, start_hidden, 'messenger' if cfg.get('start') == 'messenger' else 'full')
     url = app.url_for(app.mode)
     w, h = SIZES[app.mode]
     win = webview.create_window(
@@ -449,6 +449,7 @@ def main() -> int:
     )
     app.window = win
     win.events.closing += app.on_closing
+    win.events.loaded += lambda: log('page loaded')
     win.events.minimized += lambda: setattr(app, 'minimized', True)
     win.events.restored += lambda: setattr(app, 'minimized', False)
     win.events.maximized += lambda: setattr(app, 'minimized', False)

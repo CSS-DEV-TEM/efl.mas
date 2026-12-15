@@ -781,3 +781,12 @@ html.msgr-on .screen-view { left: 0; top: 0; right: 0; bottom: 0; border-radius:
 html.msgr-on .screen-view { z-index: 400; }
 .desk-mini { white-space: nowrap; }
 @media (max-width: 720px) { .desk-mini { font-size: 0; padding-inline: 8px; } .desk-mini::first-letter { font-size: 14px; } }
+
+/* ───────── v271: inside the desktop app (Edge WebView2) — light mode for slower office PCs ─────────
+   The full-screen moving backgrounds and the glass blur cost the most (every frame repaints the whole window). */
+html.desk-app body, html.desk-app body::before, html.desk-app body::after,
+html.desk-app .login-bg i, html.desk-app .login-bg .threads, html.desk-app .login-wrap::after, html.desk-app .login-btn::after,
+html.desk-app .bar::after, html.desk-app .kpi::after, html.desk-app .btn.primary::after, html.desk-app .hud-tiles > div::after,
+html.desk-app .prof-hero::after, html.desk-app .season-deco, html.desk-app .ins-scan, html.desk-app .tpl-badge > span { animation: none !important; }
+html.desk-app .login-bg i { filter: blur(40px); }
+html.desk-app *, html.desk-app *::before, html.desk-app *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
