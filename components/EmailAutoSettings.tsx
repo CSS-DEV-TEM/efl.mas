@@ -121,7 +121,10 @@ function sendNew_() {
 
 function replyDone_() {
   call_('/api/inbox/outbox').mails.forEach(function (x) {
+   // v274: one mail that fails (a file, Gmail) no longer stops the others — the system is told why
+   try {
     // a Packing List made on Pick & Dispatch has no mail to reply to: it only goes to the saved addresses
+    var err = ''; // v274 (script v2): the system is told if Gmail could not send it — the page shows why, with Send again
     var m = null; if (x.status !== 'mailpl') { try { m = GmailApp.getMessageById(x.msg_id); } catch (e) { m = null; } }
     var opts = { attachments: (x.att || []).map(function (a) { var d = call_('/api/inbox/pldata?id=' + a.id); return Utilities.newBlob(Utilities.base64Decode(d.b64), d.mime, d.name); }) };
     if (m) {
@@ -139,14 +142,19 @@ function replyDone_() {
       body = TAG_ + '\\n' + body + (x.menu ? '\\n' + x.menu : '');
       // the templates come as a page with ✉ New mail buttons (the plain text is there too)
       if (x.html) opts.htmlBody = x.html + '<pre style="font-family:Consolas,monospace;font-size:12px;color:#555">' + String(x.menu || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
-      if (x.status === 'error') m.reply(body, opts); else m.replyAll(body, opts);
+      try { if (x.status === 'error') m.reply(body, opts); else m.replyAll(body, opts); }
+      catch (e) { err = 'Reply: ' + e; Logger.log(err); }
     }
     // the Packing List to the addresses saved in Settings → Email auto (a separate mail, with a summary)
     if (x.send && x.send.to && x.send.to.length) {
       try { GmailApp.sendEmail(x.send.to.join(','), x.send.subject, TAG_ + '\\n' + x.send.text, { htmlBody: x.send.html, attachments: opts.attachments, name: 'MAS Email auto' }); }
-      catch (e) { Logger.log('Packing List mail: ' + e); } // never twice
-    }
-    call_('/api/inbox/sent', 'post', { id: x.id });
+      catch (e) { err = (err ? err + ' · ' : '') + String(e); Logger.log('Packing List mail: ' + e); } // never twice by itself (Send again on the page)
+    } else if (x.status === 'mailpl' || x.status === 'compose') err = 'No address to send it to (Settings → Email auto).';
+    call_('/api/inbox/sent', 'post', { id: x.id, v: 2, err: err });
+   } catch (e2) {
+    Logger.log('Mail ' + x.id + ': ' + e2);
+    try { call_('/api/inbox/sent', 'post', { id: x.id, v: 2, err: 'Script: ' + e2 }); } catch (e3) { /* the next run */ }
+   }
   });
 }
 `;
