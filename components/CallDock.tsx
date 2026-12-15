@@ -19,6 +19,14 @@ type Sig = { id: number; room: string; from: string; fromTab: string; kind: 'off
 type State = { rings: Call[]; call: Call | null; elsewhere: boolean; last: number; sigs: Sig[] };
 type Peer = { pc: RTCPeerConnection; user: string; tab: string; audio: HTMLAudioElement; queue: RTCIceCandidateInit[]; status: string; stop?: () => void };
 
+const TURN_WHY: Record<string, string> = {
+  'not-set': 'TURN_KEY_ID and TURN_KEY_TOKEN are not set',
+  'id-missing': 'TURN_KEY_ID is not set',
+  'token-missing': 'TURN_KEY_TOKEN is not set',
+  'token-wrong': 'Cloudflare refused the TURN_KEY_TOKEN (wrong or deleted token)',
+  'key-id-wrong': 'Cloudflare does not know this TURN_KEY_ID',
+  'cf-error': 'Cloudflare TURN did not answer',
+};
 export const MAX_IN_CALL = 4;
 /** start a call from anywhere (the chat's buttons) */
 export function startCall(to: string[]) { window.dispatchEvent(new CustomEvent('mas-call', { detail: { to } })); }
@@ -60,6 +68,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   const [secs, setSecs] = useState(0);
   const [status, setStatus] = useState<Record<string, string>>({});
   const [turn, setTurn] = useState<boolean | null>(null);
+  const [turnWhy, setTurnWhy] = useState(''); // v273: why the relay is off (from the worker)
   const [busy, setBusy] = useState(false);
   const [nc, setNc] = useState<NcMode>('ai'); // v268: noise cancellation
   // v269: screen share (view only) — every peer gets a video lane at the start; sharing only puts a track on it
@@ -124,6 +133,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     mic.current?.close(); mic.current = null;
     screen.current?.stop(); screen.current = null; setSharing(false); setViewing(null); vids.current.clear();
     meters.current = []; setCall(null); setMuted(false); setAdding(false); setSmall(false); setStatus({});
+    ice.current = null;
   }, []);
 
   const peerFor = (room: string, user: string, tab: string) => {
@@ -146,6 +156,11 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     };
     peers.current.set(key, p);
     setStatus((s) => ({ ...s, [key]: 'connecting' }));
+    // v273: some networks never report 'failed' — after 30 s still not through counts as failed (it may still connect later)
+    setTimeout(() => {
+      if (peers.current.get(key) !== p || pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
+      setStatus((s) => (s[key] && s[key] !== 'connected' ? { ...s, [key]: 'failed' } : s));
+    }, 30000);
     return p;
   };
   const offerTo = async (room: string, user: string, tab: string) => {
@@ -159,7 +174,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   };
 
   const prepare = async () => {
-    if (!ice.current) { try { const r = await api<{ iceServers: RTCIceServer[]; turn: boolean }>('/api/call/ice'); ice.current = r.iceServers; setTurn(r.turn); } catch { ice.current = [{ urls: 'stun:stun.cloudflare.com:3478' }]; } }
+    if (!ice.current) { try { const r = await api<{ iceServers: RTCIceServer[]; turn: boolean; why?: string }>('/api/call/ice'); ice.current = r.iceServers; setTurn(r.turn); setTurnWhy(r.why ?? ''); } catch { ice.current = [{ urls: 'stun:stun.cloudflare.com:3478' }]; } }
     if (!mic.current) {
       try { mic.current = await MicChain.open(ncMode()); }
       catch { throw new Error('Allow the microphone for this site (the 🎤 / 🔒 sign in the address bar), then try again.'); }
@@ -364,9 +379,15 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
       <section className="call-panel" aria-label="Voice call">
         <header>
           <span className="cp-live" aria-hidden />
-          <div><b>{title}</b><small>{others.length > 1 ? `${others.length + 1} people` : nameOf(who(others[0]?.username ?? ''), others[0]?.username ?? '')}{turn === false ? ' · direct' : turn ? ' · relay ready' : ''}</small></div>
+          <div><b>{title}</b><small>{others.length > 1 ? `${others.length + 1} people` : nameOf(who(others[0]?.username ?? ''), others[0]?.username ?? '')}{turn === false ? ' · no relay' : turn ? ' · relay ready' : ''}</small></div>
           <button type="button" className="cp-min" onClick={() => setSmall(true)} aria-label="Make the call small">–</button>
         </header>
+        {allFailed && turn === false && (
+          <div className="cp-hint" role="alert">
+            <b>The relay (TURN) is off{TURN_WHY[turnWhy] ? ` — ${TURN_WHY[turnWhy]}` : ''}.</b>
+            <span>On different networks (office Wi-Fi / phone data) a call needs it. Admin: Cloudflare → Worker → Settings → Variables and Secrets → <code>TURN_KEY_ID</code> + <code>TURN_KEY_TOKEN</code> (type <i>Secret</i>), then call again.</span>
+          </div>
+        )}
         <ul className="cp-people">
           <li>
             <span className="cp-av" ref={(el) => { if (el) levels.current.set(me, el); }}><Avatar src={who(me)?.avatar} name={nameOf(who(me), me)} size={64} /></span>
