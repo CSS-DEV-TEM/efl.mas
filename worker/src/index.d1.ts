@@ -777,7 +777,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 177; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 178; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -8404,16 +8404,22 @@ async function callSchema(env: Env) {
 }
 /** STUN always; TURN when the key is set (short-lived, per user; kept 1 h in this isolate) */
 const iceCache = new Map<string, { at: number; ice: unknown[] }>();
-async function iceFor(env: Env, user: string): Promise<{ iceServers: unknown[]; turn: boolean }> {
+/** v273: why the relay is off — shown in the call panel so an admin can fix it (never the key or token itself) */
+type TurnWhy = 'not-set' | 'id-missing' | 'token-missing' | 'token-wrong' | 'key-id-wrong' | 'cf-error';
+let turnFail: { at: number; why: TurnWhy } | null = null;
+async function iceFor(env: Env, user: string): Promise<{ iceServers: unknown[]; turn: boolean; why?: TurnWhy }> {
   const stun = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_TOKEN) return { iceServers: stun, turn: false };
+  const id = String(env.TURN_KEY_ID ?? '').trim(), tok = String(env.TURN_KEY_TOKEN ?? '').trim();
+  if (!id || !tok) return { iceServers: stun, turn: false, why: !id && !tok ? 'not-set' : !id ? 'id-missing' : 'token-missing' };
   const c = iceCache.get(user);
   if (c && Date.now() - c.at < 3600e3) return { iceServers: c.ice, turn: true };
+  if (turnFail && Date.now() - turnFail.at < 60e3) return { iceServers: stun, turn: false, why: turnFail.why }; // don't ask Cloudflare again for a minute
+  let why: TurnWhy = 'cf-error';
   try {
-    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`, {
-      method: 'POST', headers: { Authorization: `Bearer ${env.TURN_KEY_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 4 * 3600, customIdentifier: user.slice(0, 40) }),
+    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(id)}/credentials/generate-ice-servers`, {
+      method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 4 * 3600, customIdentifier: user.slice(0, 40) }),
     });
-    if (!r.ok) throw new Error(String(r.status));
+    if (!r.ok) { why = r.status === 401 || r.status === 403 ? 'token-wrong' : r.status === 404 || r.status === 400 ? 'key-id-wrong' : 'cf-error'; throw new Error(String(r.status)); }
     const j = (await r.json()) as { iceServers?: unknown[] | unknown };
     // browsers time out on port 53 — leave those urls out
     const list = (Array.isArray(j.iceServers) ? j.iceServers : j.iceServers ? [j.iceServers] : []).map((x) => {
@@ -8421,9 +8427,9 @@ async function iceFor(env: Env, user: string): Promise<{ iceServers: unknown[]; 
       return { ...o, urls };
     }).filter((x) => x.urls.length);
     if (!list.length) throw new Error('empty');
-    iceCache.set(user, { at: Date.now(), ice: list });
+    iceCache.set(user, { at: Date.now(), ice: list }); turnFail = null;
     return { iceServers: list, turn: true };
-  } catch { return { iceServers: stun, turn: false }; }
+  } catch (e) { console.log('turn', why, String(e).slice(0, 60)); turnFail = { at: Date.now(), why }; return { iceServers: stun, turn: false, why }; }
 }
 async function callPush(env: Env, to: string[], room: string, what: string) { if (to.length) await socPush(env, { type: 'call', to, room, what }); }
 

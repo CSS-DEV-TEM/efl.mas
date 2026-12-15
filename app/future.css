@@ -763,3 +763,9 @@ html.in-call .login-wrap::after, html.in-call .prof-hero::after { animation-play
 
 .cp-sharing.see i { background: #5ff3ff; box-shadow: 0 0 8px #5ff3ff; }
 .cp-sharing.see button { border-color: rgba(95, 243, 255, .6); color: #bff9ff; }
+
+/* v273: why a call could not connect */
+.cp-hint { margin: 8px 12px 0; padding: 9px 11px; border-radius: 10px; background: rgba(255, 59, 92, .1); border: 1px solid rgba(255, 59, 92, .35); display: grid; gap: 4px; font-size: 12px; line-height: 1.45; }
+.cp-hint b { color: #ffb3c0; font-weight: 700; }
+.cp-hint span { opacity: .88; }
+.cp-hint code { font-family: var(--fx-mono); font-size: 11px; padding: 0 3px; border-radius: 4px; background: rgba(255, 255, 255, .08); }
