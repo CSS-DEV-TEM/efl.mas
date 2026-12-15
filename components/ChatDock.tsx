@@ -19,15 +19,10 @@ type Unread = { total: number; by: Record<string, number>; last: Record<string, 
 const hhmm = (iso: string) => { const d = new Date(iso); const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { day: '2-digit', month: 'short' })} ${t}`; };
 const ago = (iso: string | null) => { if (!iso) return 'never signed in'; const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000); return m < 60 ? `seen ${m} min ago` : m < 1440 ? `seen ${Math.round(m / 60)} h ago` : `seen ${Math.round(m / 1440)} d ago`; };
 
-export default function ChatDock({ subscribe, live, toast, inline, onUnread, onMessage }: {
-  subscribe: (fn: (m: LiveMessage) => void) => () => void; live: LiveState; toast: (t: string) => void;
-  /** v269: the Messenger page — the panel is the page, always open, no button */
-  inline?: boolean; onUnread?: (total: number) => void; onMessage?: (title: string, body: string) => void;
-}) {
+export default function ChatDock({ subscribe, live, toast }: { subscribe: (fn: (m: LiveMessage) => void) => () => void; live: LiveState; toast: (t: string) => void }) {
   const me = getSession()?.user.username ?? '';
   const people = usePeople();
-  const [open, setOpenRaw] = useState(!!inline);
-  const setOpen = useCallback((v: boolean | ((o: boolean) => boolean)) => { if (!inline) setOpenRaw(v); }, [inline]);
+  const [open, setOpen] = useState(false);
   const [peer, setPeer] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [seen, setSeen] = useState(0);
@@ -70,12 +65,8 @@ export default function ChatDock({ subscribe, live, toast, inline, onUnread, onM
       setUn(u);
       const l = u.last[chat];
       if (l) toast(`💬 ${chat === '*' ? 'Everyone · ' : ''}${nameOf(people.find((p) => p.username === from), from)}: ${l.body}`);
-      if (l) onMessage?.(`${nameOf(people.find((p) => p.username === from), from)}${chat === '*' ? ' · Everyone' : ''}`, l.body);
     }).catch(() => {});
-    // v269: the Messenger app also tells Windows when the open chat gets a message while the window is hidden
-    if (peerRef.current === chat && document.visibilityState !== 'visible') { const l = String(m.body ?? ''); onMessage?.(nameOf(people.find((p) => p.username === from), from), l || 'New message'); }
-  }), [subscribe, me, loadChat, toast, people, onMessage]);
-  useEffect(() => { onUnread?.(un.total); }, [un.total, onUnread]);
+  }), [subscribe, me, loadChat, toast, people]);
   // an open chat with no hub: ask every 6 s
   useEffect(() => {
     if (!open || !peer) return;
@@ -214,5 +205,5 @@ export default function ChatDock({ subscribe, live, toast, inline, onUnread, onM
       </>, document.body)}
     </>
   );
-  return inline ? panel : body;
+  return body;
 }

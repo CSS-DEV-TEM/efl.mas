@@ -53,7 +53,7 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   const people = usePeople();
   const who = useCallback((u: string): Person | undefined => people.find((p) => p.username === u), [people]);
   const [rings, setRings] = useState<Call[]>([]);
-  const [call, setCall] = useState<Call | null>(null);
+  const [call, setCallRaw] = useState<Call | null>(null);
   const [muted, setMuted] = useState(false);
   const [small, setSmall] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -74,6 +74,8 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
 
   const callRef = useRef<Call | null>(null); callRef.current = call;
   const since = useRef(0);
+  const callKey = useRef(''); const ringsKey = useRef('[]');
+  const setCall = useCallback((c: Call | null) => { callKey.current = c ? JSON.stringify(c) : ''; setCallRaw(c); }, []);
   const peers = useRef(new Map<string, Peer>());
   const mic = useRef<MicChain | null>(null); // v268: the microphone through noise cancellation; mic.out is what is sent
   const ice = useRef<RTCIceServer[] | null>(null);
@@ -171,11 +173,15 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
     if (polling.current) return; polling.current = true;
     try {
       const r = await api<State>(`/api/call/state?tab=${tabId()}&since=${since.current}`);
-      setRings(r.rings);
+      // v272: only a real change updates the state (a new object every poll restarted the poll at once — a request
+      // loop during calls — and froze the call clock)
+      const rk = JSON.stringify(r.rings ?? []);
+      if (rk !== ringsKey.current) { ringsKey.current = rk; setRings(r.rings ?? []); }
       const cur = callRef.current;
       if (cur && !r.call) { if (!r.elsewhere) toast('The call has ended.'); hangUpLocal(); }
       else if (r.call) {
-        setCall(r.call);
+        const ck = JSON.stringify(r.call);
+        if (ck !== callKey.current) { callKey.current = ck; setCallRaw(r.call); }
         // members who left: close them
         for (const [k, p] of Array.from(peers.current.entries())) {
           const m = r.call.members.find((x) => x.username === p.user);
@@ -214,12 +220,14 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   }, [hangUpLocal, toast]);
 
   // fast while a call rings or runs; slow when idle (the hub wakes us)
+  const inCall = !!call;
+  const settling = Object.values(status).some((s) => s !== 'connected');
   useEffect(() => {
     void poll();
-    const ms = call ? (Object.values(status).some((s) => s !== 'connected') ? 1000 : 2500) : rings.length ? 2500 : live === 'live' ? 60000 : 15000;
-    const t = setInterval(() => { if (call || rings.length || document.visibilityState === 'visible') void poll(); }, ms);
+    const ms = inCall ? (settling ? 1000 : 2500) : rings.length ? 2500 : live === 'live' ? 60000 : 15000;
+    const t = setInterval(() => { if (callRef.current || rings.length || document.visibilityState === 'visible') void poll(); }, ms);
     return () => clearInterval(t);
-  }, [poll, call, rings.length, live, status]);
+  }, [poll, inCall, settling, rings.length, live]);
   useEffect(() => subscribe((m) => {
     if (m.type !== 'call') return;
     const to = Array.isArray(m.to) ? (m.to as string[]) : [];
@@ -230,18 +238,19 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   useEffect(() => { document.documentElement.classList.toggle('in-call', !!call); return () => document.documentElement.classList.remove('in-call'); }, [call]);
   // ---- ring sounds and the call clock
   const ringing = rings.length > 0 && !call;
-  // v269: the desktop Messenger app listens for these (brings its window up, Windows notice)
-  const ringFrom = ringing ? rings[0]?.by ?? '' : ''; const inCall = !!call;
-  useEffect(() => { window.dispatchEvent(new CustomEvent('mas-call-state', { detail: { ringing, from: ringFrom, inCall } })); }, [ringing, ringFrom, inCall]);
   useEffect(() => { if (!ringing) return; const stop = tone('ring'); try { navigator.vibrate?.([300, 200, 300]); } catch { /* none */ } return stop; }, [ringing]);
   const waiting = !!call && call.by === me && !call.members.some((m) => m.username !== me && m.state === 'in') && call.members.some((m) => m.state === 'ringing');
   useEffect(() => { if (!waiting) return; return tone('back'); }, [waiting]);
+  const anyConnected = Object.values(status).includes('connected');
   useEffect(() => {
-    if (!call) { startedAt.current = 0; setSecs(0); return; }
-    if (!startedAt.current && Object.values(status).includes('connected')) startedAt.current = Date.now();
+    if (!inCall) { startedAt.current = 0; setSecs(0); return; }
+    if (!startedAt.current && anyConnected) startedAt.current = Date.now();
+  }, [inCall, anyConnected]);
+  useEffect(() => {
+    if (!inCall) return;
     const t = setInterval(() => setSecs(startedAt.current ? Math.round((Date.now() - startedAt.current) / 1000) : 0), 1000);
     return () => clearInterval(t);
-  }, [call, status]);
+  }, [inCall]);
 
   // ---- actions
   const start = useCallback(async (to: string[]) => {
@@ -268,6 +277,8 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
   };
   const decline = async (c: Call) => { setRings((r) => r.filter((x) => x.id !== c.id)); await api('/api/call/decline', { method: 'POST', body: { tab: tabId(), room: c.id } }).catch(() => {}); };
   const hangUp = async () => { const c = callRef.current; hangUpLocal(); if (c) await api('/api/call/leave', { method: 'POST', body: { tab: tabId(), room: c.id } }).catch(() => {}); };
+  // phones / old browsers have no screen capture: no Share button there (they can still watch)
+  const canShare = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
   const videoSenders = () => Array.from(peers.current.values()).flatMap((p) => p.pc.getTransceivers().filter((t) => t.receiver.track.kind === 'video').map((t) => ({ p, s: t.sender })));
   const stopShare = async () => {
     const c = callRef.current; const tr = screen.current; screen.current = null; setSharing(false);
@@ -388,10 +399,10 @@ export default function CallDock({ subscribe, live, toast }: { subscribe: (fn: (
               : <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>}
             <span>{muted ? 'Unmute' : 'Mute'}</span>
           </button>
-          <button type="button" className={`cp-btn share${sharing ? ' on' : ''}`} disabled={!anyOn && !sharing} onClick={() => { void (sharing ? stopShare() : startShare()); }} aria-pressed={sharing} title={sharing ? 'Stop sharing your screen' : 'Share your screen (they can see, not control)'}>
+          {canShare && <button type="button" className={`cp-btn share${sharing ? ' on' : ''}`} disabled={!anyOn && !sharing} onClick={() => { void (sharing ? stopShare() : startShare()); }} aria-pressed={sharing} title={sharing ? 'Stop sharing your screen' : 'Share your screen (they can see, not control)'}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" />{sharing ? <path d="M9 8l6 5M15 8l-6 5" /> : <path d="M12 13V8M9.5 10.5 12 8l2.5 2.5" />}</svg>
             <span>{sharing ? 'Stop share' : 'Share'}</span>
-          </button>
+          </button>}
           <button type="button" className={`cp-btn${adding ? ' on' : ''}`} disabled={!canAdd} onClick={() => setAdding((a) => !a)} title="Add someone">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><circle cx="9" cy="8" r="4" /><path d="M2 21c.7-3.6 3.5-6 7-6s6.3 2.4 7 6M19 8v6M16 11h6" /></svg><span>Add</span>
           </button>

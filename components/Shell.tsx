@@ -21,8 +21,7 @@ import NotifyBell from '@/components/NotifyBell';
 import ChatDock from '@/components/ChatDock';
 import CallDock from '@/components/CallDock';
 import Avatar from '@/components/Avatar';
-import { applyWall, cachedProfile, loadProfile, nameOf, usePeople, useProfile } from '@/lib/people';
-import { deskBadge, deskMode, deskNotify, deskSignout, useDesk, useDeskLink } from '@/lib/desktop';
+import { applyWall, cachedProfile, loadProfile, useProfile } from '@/lib/people';
 
 interface Ctx {
   user: User;
@@ -42,7 +41,7 @@ export const useShell = () => {
 const SRC_NAME: Record<string, string> = { plan: 'Weekly plan', zmmbe: 'ZMMBE', kfc: 'ZMMBE KFC', pfc: 'ZMMBE PFC', plant: 'PLANT report', trr: 'TRR', dispatch: 'a dispatch' };
 
 /** Every page needs a signed-in user: without one the login screen opens straight away (`allowGuest` is no longer used). */
-export default function Shell({ children, admin, allowGuest, bare }: { children: React.ReactNode; admin?: boolean; allowGuest?: boolean; /** v269: no menu / top bar (the desktop Messenger app) */ bare?: boolean }) {
+export default function Shell({ children, admin, allowGuest }: { children: React.ReactNode; admin?: boolean; allowGuest?: boolean }) {
   const router = useRouter();
   const path = usePathname();
   const [user, setUser] = useState<User | null>(null);
@@ -59,7 +58,7 @@ export default function Shell({ children, admin, allowGuest, bare }: { children:
 
   useEffect(() => {
     const s = getSession();
-    if (!s) { if (bare) { try { sessionStorage.setItem('mas-next', path || '/'); } catch { /* private */ } } router.replace('/login/'); return; }
+    if (!s) { router.replace('/login/'); return; }
     if (admin && s.user.role !== 'admin') { router.replace('/'); return; }
     // the system open on this device must be one the user has (else their own one)
     const ds = userDivs(s.user);
@@ -177,14 +176,8 @@ export default function Shell({ children, admin, allowGuest, bare }: { children:
   }, [user, guest]);
   const signOut = async () => {
     try { if (tabId.current) await api('/api/online', { method: 'DELETE', body: { tab: tabId.current } }); } catch { /* signed out anyway */ }
-    deskSignout();
     clearSession(); router.replace('/login/');
   };
-  // v270: inside the MAS Messenger desktop app — sign-in, rings and message notices go to Windows too
-  const desk = useDesk();
-  const deskPeople = usePeople();
-  const deskName = useCallback((u: string) => nameOf(deskPeople.find((p) => p.username === u), u), [deskPeople]);
-  useDeskLink(user && !guest ? user.username : undefined, deskName);
 
   const toast = useCallback((text: string) => {
     const id = Date.now() + Math.random();
@@ -253,14 +246,6 @@ export default function Shell({ children, admin, allowGuest, bare }: { children:
   const here = nav.find((n) => isOn(n.href, path))?.label ?? '';
   const liveText = state === 'live' ? 'Live' : state === 'connecting' ? 'Connecting…' : 'Updates on activity';
 
-  // v269: the desktop Messenger app — the page alone, with the live hub, presence, calls and toasts
-  if (bare) return (
-    <ShellCtx.Provider value={{ user, guest, live: state, online, subscribe, toast }}>
-      <div className="mini-app">{children}</div>
-      {user && !guest && <CallDock subscribe={subscribe} live={state} toast={toast} />}
-      <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}</div>
-    </ShellCtx.Provider>
-  );
 
   return (
     <ShellCtx.Provider value={{ user, guest, live: state, online, subscribe, toast }}>
@@ -298,8 +283,7 @@ export default function Shell({ children, admin, allowGuest, bare }: { children:
               <span className="ver-badge adv-only" title={`Website ${APP_VERSION}${apiV ? ` · Worker API ${apiV}` : ''}`}>{APP_VERSION}{apiV ? ` · API ${apiV}` : ''}</span>
               {season && <span className="season-chip adv-only" title={season.greet}><span aria-hidden>{season.mark}</span><b>{season.name}</b></span>}
               {user && !guest && <NotifyBell subscribe={subscribe} toast={toast} />}
-              {user && !guest && <ChatDock subscribe={subscribe} live={state} toast={toast} onUnread={desk ? deskBadge : undefined} onMessage={desk ? deskNotify : undefined} />}
-              {desk && user && !guest && <button type="button" className="btn sm ghost desk-mini" onClick={() => deskMode('messenger')} title="Back to the small Messenger window">💬 Messenger</button>}
+              {user && !guest && <ChatDock subscribe={subscribe} live={state} toast={toast} />}
               {user && !guest && <CallDock subscribe={subscribe} live={state} toast={toast} />}
               <CommandSearch items={nav} />
               <div className="bar-right">
