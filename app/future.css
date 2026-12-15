@@ -761,32 +761,5 @@ html.in-call .login-wrap::after, html.in-call .prof-hero::after { animation-play
 .screen-view video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; }
 @media (max-width: 900px) { .screen-view { right: 12px; left: 12px; top: 12px; bottom: auto; height: 46vh; } }
 
-/* ───────── v269: Messenger page (the desktop app window and /messenger/) ───────── */
-.mini-app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
-.msgr { flex: 1; min-height: 0; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-.msgr-top { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--fx-line, rgba(95, 243, 255, .15)); }
-.msgr-top b { font-family: var(--fx-head); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; }
-.msgr-top small { font-family: var(--fx-mono); font-size: 11px; opacity: .7; }
-.msgr-top .grow { flex: 1; }
-.msgr-top a, .msgr-top button { font-size: 12px; }
-.msgr-body { flex: 1; min-height: 0; position: relative; }
-/* inside the Messenger the chat is the page itself, not a floating panel */
-.msgr-body .chat-panel { position: absolute; inset: 0; top: 0; right: 0; bottom: 0; width: auto; border-radius: 0; border: 0; box-shadow: none; animation: none; }
-.msgr-body .chat-panel .chat-x { display: none; }
-html.msgr-on .call-panel { right: 8px; bottom: 8px; left: 8px; width: auto; }
-html.msgr-on .call-pill { right: 8px; bottom: 8px; }
-html.msgr-on .screen-view { left: 0; top: 0; right: 0; bottom: 0; border-radius: 0; z-index: 420; height: auto; }
 .cp-sharing.see i { background: #5ff3ff; box-shadow: 0 0 8px #5ff3ff; }
 .cp-sharing.see button { border-color: rgba(95, 243, 255, .6); color: #bff9ff; }
-html.msgr-on .screen-view { z-index: 400; }
-.desk-mini { white-space: nowrap; }
-@media (max-width: 720px) { .desk-mini { font-size: 0; padding-inline: 8px; } .desk-mini::first-letter { font-size: 14px; } }
-
-/* ───────── v271: inside the desktop app (Edge WebView2) — light mode for slower office PCs ─────────
-   The full-screen moving backgrounds and the glass blur cost the most (every frame repaints the whole window). */
-html.desk-app body, html.desk-app body::before, html.desk-app body::after,
-html.desk-app .login-bg i, html.desk-app .login-bg .threads, html.desk-app .login-wrap::after, html.desk-app .login-btn::after,
-html.desk-app .bar::after, html.desk-app .kpi::after, html.desk-app .btn.primary::after, html.desk-app .hud-tiles > div::after,
-html.desk-app .prof-hero::after, html.desk-app .season-deco, html.desk-app .ins-scan, html.desk-app .tpl-badge > span { animation: none !important; }
-html.desk-app .login-bg i { filter: blur(40px); }
-html.desk-app *, html.desk-app *::before, html.desk-app *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }

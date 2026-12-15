@@ -3,9 +3,6 @@ import { useEffect, useState } from 'react';
 import { applySeason, seasonCached, seasonOf, type Season } from '@/lib/season';
 import SeasonScene from '@/components/SeasonScene';
 import { useRouter } from 'next/navigation';
-
-/** v269: back to the page that sent us here (the desktop Messenger app), else home — only paths of this site */
-const nextPath = () => { try { const n = sessionStorage.getItem('mas-next') || ''; sessionStorage.removeItem('mas-next'); return /^\/[a-z0-9/_-]*$/i.test(n) && !n.startsWith('//') ? n : '/'; } catch { return '/'; } };
 import { APP_VERSION, api, ApiError, clearSession, DIV_NAME, getDiv, getSession, saveSession, setDiv, userDivs, type Div, type MaintInfo, type User } from '@/lib/api';
 import { Credit, Logo } from '@/components/Brand';
 import TetherButton from '@/components/TetherButton';
@@ -33,7 +30,7 @@ export default function LoginPage() {
   const [mpw, setMpw] = useState('');
   useEffect(() => { api<MaintInfo>('/api/maint').then((m) => setMaint(m.on ? m : null)).catch(() => { /* not known */ }); }, []);
 
-  useEffect(() => { if (getSession()) router.replace(nextPath()); }, [router]);
+  useEffect(() => { if (getSession()) router.replace('/'); }, [router]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -43,12 +40,12 @@ export default function LoginPage() {
       const ds = userDivs(r.user);
       if (!ds.includes(div)) {
         // no access to the chosen system: the user's own system opens, or the sign-in stops when there is a choice to make
-        if (ds.length === 1) { setDiv(ds[0]); saveSession(r); try { localStorage.setItem('mas-welcome', String(Date.now())); } catch { /* */ } router.replace(nextPath()); return; }
+        if (ds.length === 1) { setDiv(ds[0]); saveSession(r); try { localStorage.setItem('mas-welcome', String(Date.now())); } catch { /* */ } router.replace('/'); return; }
         clearSession(); throw new Error(`${r.user.username} has no access to ${DIV_NAME[div]}.`);
       }
       setDiv(div);
       saveSession(r); try { localStorage.setItem('mas-welcome', String(Date.now())); } catch { /* */ }
-      router.replace(nextPath());
+      router.replace('/');
     } catch (e) {
       if (e instanceof ApiError && e.status === 423) { const m = (e.data as { maintenance?: MaintInfo })?.maintenance; if (m?.on) setMaint(m); }
       setErr(e instanceof Error ? e.message : 'Sign in failed.');
