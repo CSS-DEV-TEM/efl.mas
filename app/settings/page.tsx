@@ -115,7 +115,7 @@ function PickRules({ toast }: { toast: (m: string) => void }) {
           <input type="checkbox" checked={s.zrollAvail === true} onChange={(e) => set('zrollAvail', e.target.checked)} />
         </label>
         <div className="set-row">
-          <span><b>ZROLLMGT StorageBin to pick from</b><small>{(s.pickBinMode ?? 'only') === 'except' ? 'Rolls in any StorageBin can be picked, except the bins listed (comma between them).' : 'Only rolls in this StorageBin can be picked; rolls in any other bin cannot.'}</small></span>
+          <span><b>ZROLLMGT StorageBin to pick from</b><small>{(s.pickBinMode ?? 'only') === 'except' ? 'Rolls in any StorageBin can be picked, except the bins listed (comma between them).' : 'Only rolls in this StorageBin can be picked; rolls in any other bin cannot.'} A TRANSFER NOTE roll has no StorageBin rule (any bin).</small></span>
           <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
             <select value={s.pickBinMode ?? 'only'} onChange={(e) => set('pickBinMode', e.target.value as 'only' | 'except')} aria-label="StorageBin rule">
               <option value="only">Only this bin</option>

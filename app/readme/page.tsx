@@ -51,7 +51,7 @@ const SECTIONS: Sec[] = [
         <tr><td><b>ZINSR</b></td><td>Inspection Lots: Lot එකේ QTY (Insp. Lot Quantity), Vendor Batch, Invoice, PO</td><td>Inspection Lot, Batch, Material, SO, LI, Vendor Batch, Insp. Lot Quantity, <b>Material Document</b></td></tr>
         <tr><td><b>ZROLLMGT</b></td><td>හැම Roll එකකම Barcode, StorageBin, Status, System Batch. <b>Mat. Doc</b> එකෙන් Roll එක මොන Lot එකටද කියලා හොයනවා</td><td>Barcode Number, StorageBin, Material, System Batch, Vendor Batch, <b>Mat. Doc</b></td></tr>
         <tr><td><b>Korber Inventory</b></td><td>Shelf එකේ තියෙන Rolls: Pallet, Lot Number, Actual Qty, Location</td><td>Pallet, Item Number, Lot Number, Actual Qty</td></tr>
-        <tr><td><b>ZMM_TRR</b></td><td>Transfer Notes (TN)</td><td>Transfer Request Number, To SO, Material, Batch, Transfer Quantity, From SO Report No</td></tr>
+        <tr><td><b>ZMM_TRR</b></td><td>Transfer Notes (TN)</td><td>Transfer Request Number, To SO, Material, Batch, Transfer Quantity, From SO Report No, To SO Report No — a TN&apos;s rolls: ZROLLMGT Material + System Batch with RE Comment 1 = From SO Report No + To SO Report No (e.g. 72226(260928810B)TN#1768021), Vendor Batch checked, then Korber</td></tr>
         <tr><td><b>ZCMNTVIEW</b> <span className="pill mute">optional</span></td><td>අවශ්‍ය නැහැ. කලින් issue කරපු Roll (Plan Check) හරි re-inspection shade හරි බලන්න විතරයි</td><td>Inspection #, Barcode Number, Shade</td></tr>
       </tbody></table>
       <p><b>Templates</b> tab එකෙන් format එක download කරලා headers යටට data paste කරලා upload කරන්න. හැම file එකකම &quot;How to use&quot; sheet එකක් තියෙනවා.</p>

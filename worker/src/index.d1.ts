@@ -308,7 +308,7 @@ const BASE_SCHEMA = [
 ];
 /** per system (each has its own database) */
 const schemaDone = new Set<string>();
-const SCHEMA_V = '52';
+const SCHEMA_V = '53';
 async function ensureSchema(env: Env) {
   const dk = env.DIV || 'active';
   if (schemaDone.has(dk) || !env.DB) return;
@@ -598,6 +598,8 @@ async function ensureSchema(env: Env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS ur_base (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', qty REAL, ur REAL, qi REAL, block REAL, at TEXT, PRIMARY KEY (rid, key, date))`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS bal_close (rid TEXT NOT NULL, key TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', plant TEXT, cat TEXT NOT NULL, qty REAL NOT NULL, by_user TEXT, at TEXT, PRIMARY KEY (rid, key, date))`),
   ]);
+  // schema 53 (v281): ZMM_TRR To SO Report No ("TN#1768021") — with From SO Report No it finds the TN's rolls in RE Comment 1
+  try { await env.DB.prepare('ALTER TABLE ztrr ADD COLUMN to_rep TEXT').run(); } catch { /* already there */ }
   // schema 52 (v256): OpenRouter taken out (v255) — its settings and a saved key are removed
   await env.DB.prepare("DELETE FROM config WHERE k IN ('ai_provider', 'ai_or_model', 'ai_or_private', 'c_ai_or_key')").run();
   // schema 51 (v254): a Korber roll chosen by hand (a Swatch Cutting Roll on the Packing List)
@@ -787,7 +789,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 184; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 187; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -3046,6 +3048,18 @@ function repMatch(rep: unknown, qm: unknown): boolean {
   const open = (t.match(/[([{]/g) || []).length > (t.match(/[)\]}]/g) || []).length;
   return (open || t.length >= 18) && b.startsWith(a);
 }
+/** v281: the Vendor Batch inside a From SO Report No: "72226(260928810B)" → 260928810B, "67179(*260612046B)" → 260612046B */
+function repVb(rep: unknown): string {
+  const m = /[([{]\s*\*?\s*([A-Za-z0-9-]+)/.exec(String(rep ?? ''));
+  return m ? m[1].toUpperCase() : '';
+}
+/** the same Vendor Batch — SAP cuts the From SO Report No at 18 characters, so a cut one only has to begin the same */
+function vbSame(want: string, vb: unknown, rep: string): boolean {
+  const a = want.toUpperCase(), b = String(vb ?? '').trim().toUpperCase();
+  if (!a || !b || a === b) return true;
+  const t = rep.trim(); const cut = t.length >= 18 || (t.match(/[([{]/g) || []).length > (t.match(/[)\]}]/g) || []).length;
+  return cut && (b.startsWith(a) || a.startsWith(b));
+}
 function tnTags(header: unknown[], row: unknown[]): string | null {
   const out = new Set<string>();
   header.forEach((h, i) => {
@@ -3065,7 +3079,7 @@ const PICK_COLS: Record<'zinr' | 'zcoment' | 'korber' | 'zroll' | 'ztrr', Record
   // SAP ZMM_TRR (transfer requests): its first "Sales Document Item" is the To SO's item
   ztrr: {
     tn: ['Transfer Request Number', 'TN Number', 'TN No', 'Transfer Note'], tn_date: ['Date in Format YYYYMMSS in 8 Characters', 'Date'], to_so: ['To Sales Order'], to_li: ['Sales Document Item'],
-    material: ['Material'], to_plant: ['To Plant'], from_so: ['From Sales Order'], batch: ['Batch'], qty: ['Order Quantity'], approved: ['Inspection Approve Qty'], tqty: ['Transfer Quantity'], status: ['Status'], rep: ['From SO Report No'],
+    material: ['Material'], to_plant: ['To Plant'], from_so: ['From Sales Order'], batch: ['Batch'], qty: ['Order Quantity'], approved: ['Inspection Approve Qty'], tqty: ['Transfer Quantity'], status: ['Status'], rep: ['From SO Report No'], to_rep: ['To SO Report No'],
   },
   // SAP ZROLLMGT (roll management): where each roll (Barcode Number) is
   zroll: {
@@ -3377,7 +3391,7 @@ async function handlePick(env: Env, req: Request, p: string) {
         if (!tn || !toSo) { skipped++; continue; }
         rows.push({ tn, tn_date: normDate(g(r, 'tn_date')), to_so: toSo, to_li: normId(g(r, 'to_li')), material: korberItem(null, g(r, 'material')), to_plant: txt(g(r, 'to_plant')),
           from_so: normId(g(r, 'from_so')) || null, from_li: fromLi >= 0 ? normId(r[fromLi]) || null : null, batch: normId(g(r, 'batch')) || null,
-          qty: num(g(r, 'qty')), approved: num(g(r, 'approved')), tqty: num(g(r, 'tqty')), status: txt(up(g(r, 'status'))), raw: null, rep: txt(g(r, 'rep')) || null });
+          qty: num(g(r, 'qty')), approved: num(g(r, 'approved')), tqty: num(g(r, 'tqty')), status: txt(up(g(r, 'status'))), raw: null, rep: txt(g(r, 'rep')) || null, to_rep: txt(g(r, 'to_rep')) || null });
       }
     } else if (b.src === 'zroll') {
       // one row per roll (Barcode Number). SAP lists a roll moved to another plant / batch twice: the old row has Available
@@ -3999,7 +4013,7 @@ async function handlePick(env: Env, req: Request, p: string) {
       // v254: a roll chosen by hand — never Block / QI, never in StorageBin FIXED
       const hand = !byPallet.has(r.pallet) && !byPallet.has(up(r.pallet)) && !x.smart;
       if (hand && !r.trim && !cand.trim) { const hw = (await handWhy(senv, [r.pallet])).get(up(r.pallet)); if (hw) throw new HttpError(409, `Pallet ${r.pallet} cannot be picked — ${hw}.`); }
-      { const bc = (r as Candidate & { barcode?: string | null }).barcode ?? null; const why = r.trim || cand.trim ? null : await gate.check(r.pallet, bc, !!bc && !nb && !x.manual && !r.zroll);
+      { const bc = (r as Candidate & { barcode?: string | null }).barcode ?? null; const why = r.trim || cand.trim ? null : await gate.check(r.pallet, bc, !!bc && !nb && !x.manual && !r.zroll, !!r.tn);
         if (why) throw new HttpError(409, `Pallet ${r.pallet} cannot be picked — ${why}.`); }
       const rj = await env.DB.prepare('SELECT reason, by_user, day FROM pick_reject WHERE pallet = ? ORDER BY id DESC LIMIT 1').bind(up(r.pallet)).first<Row>();
       if (rj) throw new HttpError(409, `Pallet ${r.pallet} was rejected (${rj.reason ?? '–'} · ${rj.day} · ${rj.by_user}) — it is not picked again.`);
@@ -6329,10 +6343,11 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       const sentToday = Number(new URL(req.url).searchParams.get('sent') ?? 0) || 0;
       await env.DB.prepare("INSERT INTO config (k, v) VALUES ('mailer_seen', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
         .bind(JSON.stringify({ at: now(), host, ver, sent: sentToday, err: String(new URL(req.url).searchParams.get('err') ?? '').slice(0, 200) || null })).run();
-      const rows = (await env.DB.prepare(
-        "SELECT id, msg_id, thread_id, subject, from_addr, status, note, rid, pl_token, opts, upd_at FROM inbox_mail WHERE reply_at IS NULL AND status IN ('mailpl', 'compose', 'done') ORDER BY id LIMIT 30",
-      ).all<Row>()).results;
       const overflow = (await mailerMode(env)) === 'overflow';
+      // v283: in 'overflow' mode only the waiting ones are read (30 older ones that do not wait never hide them)
+      const rows = (await env.DB.prepare(
+        `SELECT id, msg_id, thread_id, subject, from_addr, status, note, rid, pl_token, opts, upd_at FROM inbox_mail WHERE reply_at IS NULL AND status IN ('mailpl', 'compose', 'done')${overflow ? " AND (CASE WHEN json_valid(opts) THEN json_extract(opts, '$.sent.waiting') END) = 1" : ''} ORDER BY id LIMIT 30`,
+      ).all<Row>()).results;
       const free = rows.filter((m) => {
         const d = optsOf(m.opts).direct;
         // v280: in 'overflow' mode only what the Gmail script left waiting for its daily limit
@@ -7310,9 +7325,10 @@ function binRule(st: Settings) {
   const mode: 'only' | 'except' = st.pickBinMode === 'except' ? 'except' : 'only';
   const only = sq(st.pickBin || 'EXPO-FIX');
   const ex = Array.from(new Set(String(st.pickBinExcept ?? 'FIXED').split(/[,;\s]+/).map(sq).filter(Boolean)));
-  const ok = (b: unknown) => (mode === 'only' ? sq(b) === only : !ex.includes(sq(b)));
+  // v282: a TRANSFER NOTE roll has no StorageBin rule — it is picked from whatever bin it is in (tn = true)
+  const ok = (b: unknown, tn = false) => tn || (mode === 'only' ? sq(b) === only : !ex.includes(sq(b)));
   const label = mode === 'only' ? only : `any bin except ${ex.join(', ') || '–'}`;
-  const why = (b: unknown) => (mode === 'only' ? `ZROLLMGT StorageBin ${b || '–'} — must be ${only}` : `ZROLLMGT StorageBin ${b || '–'} — not picked from (${ex.join(', ')})`);
+  const why = (b: unknown, _tn = false) => (mode === 'only' ? `ZROLLMGT StorageBin ${b || '–'} — must be ${only}` : `ZROLLMGT StorageBin ${b || '–'} — not picked from (${ex.join(', ')})`);
   return { mode, only, ex, ok, label, why };
 }
 /**
@@ -7358,8 +7374,8 @@ async function makeGate(env: Env) {
   const hasStatus = on && loaded ? !!(await env.DB.prepare("SELECT /*exact*/ 1 FROM zroll WHERE COALESCE(status, '') <> '' LIMIT 1").first()) : false;
   const statusOk = (v: unknown) => ['UR', 'UNRESTRICTED', 'UNRESTRICTEDUSE', 'UNRESTRICTEDSTOCK', 'UNREST'].includes(up(v).replace(/[^A-Z]/g, ''));
   /** why one ZROLLMGT row is not pickable (null = it is): StorageBin, Status */
-  const rowWhy = (z: Row): string | null => {
-    if (!rule.ok(z.bin)) return rule.why(z.bin);
+  const rowWhy = (z: Row, tn = false): string | null => {
+    if (!rule.ok(z.bin, tn)) return rule.why(z.bin, tn);
     if (hasStatus && !statusOk(z.status)) return `ZROLLMGT Status ${z.status || '–'} — must be UR`;
     if (useAvail && z.qty !== null && z.qty !== undefined && Number(z.qty) <= 1e-9) return 'ZROLLMGT Available Quantity 0';
     return null;
@@ -7373,14 +7389,14 @@ async function makeGate(env: Env) {
   };
   // zc = the roll came by its ZCOMENT VIEW Barcode Number (that barcode must be a ZCOMENT one); a roll with no ZCOMENT barcode
   // (matched on invoice / lot / supplier HU) needs only its Korber Pallet in ZROLLMGT at the bin
-  const check = async (pallet: string, barcode?: string | null, zc = true): Promise<string | null> => {
+  const check = async (pallet: string, barcode?: string | null, zc = true, tn = false): Promise<string | null> => {
     if (!on) return null;
     if (!loaded) return 'No ZROLLMGT uploaded for this Pick';
     const idl = Array.from(new Set([up(barcode), up(pallet)].filter(Boolean)));
     const ids = JSON.stringify(idl);
     const zr = await rowsOf(idl);
     if (!zr.length) return 'Not in ZROLLMGT';
-    if (!zr.some((z) => !rowWhy(z))) return Array.from(new Set(zr.map(rowWhy))).join(' · ');
+    if (!zr.some((z) => !rowWhy(z, tn))) return Array.from(new Set(zr.map((z) => rowWhy(z, tn)))).join(' · ');
     if (zc && !(await env.DB.prepare('SELECT 1 FROM zcoment WHERE barcode IN (SELECT value FROM json_each(?)) LIMIT 1').bind(ids).first())) return 'Not a ZCOMENT VIEW Barcode Number';
     return null;
   };
@@ -7407,18 +7423,19 @@ async function makeGate(env: Env) {
   const splitNote = new Map<string, string>();
   // v215: lineB = the SO line's ZMMBE batches — a roll SAP splits over several System Batches gives the line only the part
   // in the line's batches (never the whole roll for one batch)
-  const availOf = async (pallets: string[], lineB?: Set<string>) => {
+  const availOf = async (pallets: string[], lineB?: Set<string>, tnP?: Set<string>) => {
     const out = new Map<string, number>();
     if (!on || !loaded || !pallets.length) return out;
     const all = (await env.DB.prepare('SELECT barcode, qty, rid, bin, status, batch FROM zroll WHERE barcode IN (SELECT value FROM json_each(?)) AND qty IS NOT NULL').bind(JSON.stringify(Array.from(new Set(pallets.map(up))))).all<Row>()).results;
     const byB = new Map<string, Row[]>();
     for (const z of all) { const k = up(z.barcode); const a = byB.get(k); if (a) a.push(z); else byB.set(k, [z]); }
-    const okRow = (z: Row) => rule.ok(z.bin) && (!hasStatus || statusOk(z.status));
+    const okRow = (z: Row, tn = false) => rule.ok(z.bin, tn) && (!hasStatus || statusOk(z.status));
     const zs: Row[] = [];
     const multiB = new Map<string, Set<string>>();
     for (const [k, rs] of byB) {
-      let good = rs.filter(okRow);
-      const bad = rs.filter((z) => !rule.ok(z.bin) && Number(z.qty ?? 0) > 1e-9);
+      const tn = !!tnP?.has(k); // v282: a TRANSFER NOTE roll has no StorageBin rule
+      let good = rs.filter((z) => okRow(z, tn));
+      const bad = rs.filter((z) => !rule.ok(z.bin, tn) && Number(z.qty ?? 0) > 1e-9);
       const split = good.length > 0 && bad.length > 0;
       // v215: the roll is in several System Batches and some are not this line's: only its rows of the line's batches
       const bats = new Set(rs.filter((z) => Number(z.qty ?? 0) > 1e-9).map((z) => normId(z.batch)).filter(Boolean));
@@ -7594,8 +7611,11 @@ async function pickCandidates(env: Env, week: string, key: string, date: string,
     const u = trRows.find((x) => x.k === k0);
     const rp = txt(t.rep);
     if (u && rp && !(u.reps as string[]).includes(rp)) (u.reps as string[]).push(rp);
+    // v281: the From + To SO Report No of each ZMM_TRR row ("72226(260928810B)" + "TN#1768021")
+    const trp = txt(t.to_rep);
+    if (u && rp && trp && !(u.pairs as { from: string; to: string }[]).some((x) => x.from === rp && x.to === trp)) (u.pairs as { from: string; to: string }[]).push({ from: rp, to: trp });
     if (u) { u.tqty = r3(Number(u.tqty) + q0); u.n = Number(u.n) + 1; if (t.status && !String(u.status ?? '').split(', ').includes(String(t.status))) u.status = [u.status, t.status].filter(Boolean).join(', '); if (t.from_so && !String(u.from_so ?? '').split(', ').includes(String(t.from_so))) u.from_so = [u.from_so, t.from_so].filter(Boolean).join(', '); }
-    else trRows.push({ tn: tnKey(t.tn), tn_date: t.tn_date ?? null, from_so: t.from_so ?? null, from_li: t.from_li ?? null, to_plant: t.to_plant ?? null, status: t.status ?? null, batch: normId(t.batch) || null, tqty: q0, approved: 0, qty: 0, k: k0, n: 1, reps: rp ? [rp] : [] });
+    else trRows.push({ tn: tnKey(t.tn), tn_date: t.tn_date ?? null, from_so: t.from_so ?? null, from_li: t.from_li ?? null, to_plant: t.to_plant ?? null, status: t.status ?? null, batch: normId(t.batch) || null, tqty: q0, approved: 0, qty: 0, k: k0, n: 1, reps: rp ? [rp] : [], pairs: rp && trp ? [{ from: rp, to: trp }] : [] });
   }
   const tnBatches = new Set(trRows.map((t) => normId(t.batch)).filter(Boolean));
   const tnPicked = new Map<string, number>();
@@ -7725,10 +7745,20 @@ async function pickCandidates(env: Env, week: string, key: string, date: string,
     const qmOf = (z: Row) => { try { const o = JSON.parse(String(z.raw ?? '{}')) as Record<string, unknown>; for (const [h, v] of Object.entries(o)) if (hnorm(h) === 'qmcomment1') return v; } catch { /* */ } return null; };
     const byRep = reps.length && bt ? (await env.DB.prepare('SELECT barcode, bin, batch, status, material, qty, pcore, plant, raw FROM zroll WHERE batch = ?').bind(bt).all<Row>()).results
       .filter((z) => (!z.material || normId(z.material) === normId(line.item)) && reps.some((rp) => repMatch(rp, qmOf(z)))) : [];
-    const byTag = (await env.DB.prepare("SELECT barcode, bin, batch, status, material, qty, pcore, plant, raw FROM zroll WHERE tn >= '|' AND instr(tn, ?) > 0").bind(`|${tnNo}|`).all<Row>()).results;
+    // v281: ZMM_TRR has both report numbers — the TN's rolls are the ZROLLMGT rows of the Material + System Batch whose
+    // RE Comment 1 has the To SO Report No (TN#1768021) AND the From SO Report No (72226(260928810B)): "72226(260928810B)TN#1768021".
+    // Brackets / spaces do not count. Only these (another TN#1768021 roll of another vendor batch is not this TN row's).
+    const pairs = (tr.pairs as { from: string; to: string }[] | undefined) ?? [];
+    const reOf = (z: Row) => { try { const o = JSON.parse(String(z.raw ?? '{}')) as Record<string, unknown>; for (const [h, v] of Object.entries(o)) if (hnorm(h) === 'recomment1') return v; } catch { /* */ } return null; };
+    const pairOf = (z: Row) => { const re = repKey(reOf(z)); return re ? pairs.find((x) => re.includes(repKey(x.to)) && re.includes(repKey(x.from))) ?? null : null; };
+    const strict = pairs.length > 0;
+    const byRe = strict && bt ? (await env.DB.prepare('SELECT barcode, bin, batch, status, material, qty, pcore, plant, raw FROM zroll WHERE batch = ?').bind(bt).all<Row>()).results
+      .filter((z) => (!z.material || normId(z.material) === normId(line.item)) && !!pairOf(z)) : [];
+    const byTag = strict ? [] : (await env.DB.prepare("SELECT barcode, bin, batch, status, material, qty, pcore, plant, raw FROM zroll WHERE tn >= '|' AND instr(tn, ?) > 0").bind(`|${tnNo}|`).all<Row>()).results;
     const zr: Row[] = [];
-    for (const z of [...byRep, ...byTag]) if (!zr.some((y) => up(y.barcode) === up(z.barcode) && up(y.bin) === up(z.bin))) zr.push(z);
+    for (const z of (strict ? byRe : [...byRep, ...byTag])) if (!zr.some((y) => up(y.barcode) === up(z.barcode) && up(y.bin) === up(z.bin))) zr.push(z);
     info.rolls = zr.length; info.rep = reps.join(', ') || null;
+    if (!zr.length && strict) { info.why = `No ZROLLMGT roll of Material ${line.item} / System Batch ${bt || '–'} whose RE Comment 1 has ${pairs.map((x) => `${x.from} + ${x.to}`).join(' / ')}`; steps.push(`TRANSFER NOTE ${tnNo}: ${info.why}.`); continue; }
     if (!zr.length) { info.why = reps.length ? `No ZROLLMGT roll of Material ${line.item} / System Batch ${bt || '–'} with QM Comment 1 ${reps.join(' / ')}` : `No ZROLLMGT roll with TN#${tnNo} in its comments`; steps.push(`TRANSFER NOTE ${tnNo}: ${info.why}${gate.loaded ? '' : ' (no ZROLLMGT uploaded for this Pick)'}.`); continue; }
     const why0: string[] = [];
     for (const z of zr) {
@@ -7742,7 +7772,12 @@ async function pickCandidates(env: Env, week: string, key: string, date: string,
         if (trRows.some((u) => String(u.tn) === tnNo && normId(u.batch) === normId(z.batch))) { info.rolls = Math.max(0, Number(info.rolls) - 1); continue; }
         blk(`ZROLLMGT System Batch ${z.batch} ≠ TN batch ${bt}`); continue;
       }
-      const rw = gate.on ? gate.rowWhy(z) : null;
+      // v281: the Vendor Batch in the From SO Report No ("72226(260928810B)" → 260928810B) = the roll's ZROLLMGT Vendor Batch
+      if (strict) {
+        const pr = pairOf(z); const want = pr ? repVb(pr.from) : '';
+        if (want && vb && !vbSame(want, vb, pr!.from)) { blk(`ZROLLMGT Vendor Batch ${vb} ≠ ${want} (From SO Report No ${pr!.from})`); continue; }
+      }
+      const rw = gate.on ? gate.rowWhy(z, true) : null;
       if (rw) { blk(rw); continue; }
       if (!(zq > 1e-9)) { blk('ZROLLMGT Available Quantity 0'); continue; }
       // the Korber roll: the Barcode Number, else the same roll number with a prefix (XLLFHP… / COMPCP…) of the same item —
@@ -7781,14 +7816,14 @@ async function pickCandidates(env: Env, week: string, key: string, date: string,
         rep: reps.join(', ') || null, qm1: txt(qmOf(z)), dn, by4: by4 || undefined };
       const c = await korberBase(k, lot0, { shade: txt(rv('shadegrp')) ?? null, barcode: bc, via: kp !== bc ? kp : null, zroll: true, suggested: true, checks, warnings: warns, needsConfirm: warns.length > 0,
         insp_lots: (lsel.length ? lsel : myL).map((l) => String(l.lot)), batches: [bt || String(lot0.batch)], parts: [{ batch: bt || String(lot0.batch), lot: String(lot0.lot ?? ''), qty: Number(k.qty) }],
-        qtyNote: `TRANSFER NOTE ${tnNo} (ZMM_TRR ${tr.from_so ?? '–'} → ${line.so} / ${line.li}, QTY ${tq}) · ZROLLMGT ${bc} ${byRep.some((y) => up(y.barcode) === bc) ? `QM Comment 1 ${txt(qmOf(z)) ?? '–'}` : `comment TN#${tnNo}`} · StorageBin ${z.bin ?? '–'} · Available ${zq} = the QTY${kp !== bc ? ` · Korber pallet ${kp}${by4 ? ' (Item, Lot, Supplier Hu and Invoice match)' : ''}` : ''}` });
+        qtyNote: `TRANSFER NOTE ${tnNo} (ZMM_TRR ${tr.from_so ?? '–'} → ${line.so} / ${line.li}, QTY ${tq}) · ZROLLMGT ${bc} ${strict ? `RE Comment 1 ${txt(reOf(z)) ?? '–'}${vb ? ` · Vendor Batch ${vb} ✓` : ''}` : byRep.some((y) => up(y.barcode) === bc) ? `QM Comment 1 ${txt(qmOf(z)) ?? '–'}` : `comment TN#${tnNo}`} · StorageBin ${z.bin ?? '–'} · Available ${zq} = the QTY${kp !== bc ? ` · Korber pallet ${kp}${by4 ? ' (Item, Lot, Supplier Hu and Invoice match)' : ''}` : ''}` });
       c.tn = tnRow; c.tnCap = Math.max(0, r3(Math.min(zq, tq - done)));
       if (!c.insp_lots.length) c.insp_lots = [];
       rolls.set(kp, c); tnSeen.add(bc); tnSeen.add(kp);
       info.ok = Number(info.ok) + 1;
     }
     if (!Number(info.ok)) info.why = Array.from(new Set(why0)).join(' · ') || 'no roll';
-    steps.push(`TRANSFER NOTE ${tnNo} (from ${tr.from_so ?? '–'}, batch ${bt}, QTY ${tq}${done ? `, ${done} picked` : ''}; TN-UR ${Math.min(urB, tq)}): ${zr.length} ZROLLMGT roll${zr.length === 1 ? '' : 's'}${reps.length ? ` with QM Comment 1 ${reps.join(' / ')}` : ` with TN#${tnNo}`}${Number(info.ok) ? ` — ${info.ok} matched to Korber (picked first)` : ''}${why0.length ? ` · not pickable: ${Array.from(new Set(why0)).join(' · ')}` : ''}.`);
+    steps.push(`TRANSFER NOTE ${tnNo} (from ${tr.from_so ?? '–'}, batch ${bt}, QTY ${tq}${done ? `, ${done} picked` : ''}; TN-UR ${Math.min(urB, tq)}): ${zr.length} ZROLLMGT roll${zr.length === 1 ? '' : 's'}${strict ? ` with RE Comment 1 ${pairs.map((x) => `${x.from}${x.to}`).join(' / ')}` : reps.length ? ` with QM Comment 1 ${reps.join(' / ')}` : ` with TN#${tnNo}`}${Number(info.ok) ? ` — ${info.ok} matched to Korber (picked first)` : ''}${why0.length ? ` · not pickable: ${Array.from(new Set(why0)).join(' · ')}` : ''}.`);
   }
   for (const lot of lots) {
     const rows0 = (await env.DB.prepare('SELECT * FROM zcoment WHERE lot = ? ORDER BY sys_roll, roll_no').bind(lot.lot).all<Row>()).results;
@@ -8208,7 +8243,7 @@ async function pickCandidates(env: Env, week: string, key: string, date: string,
   }
   // ZROLLMGT Available Quantity: a roll with a Reserved part in SAP is picked only up to what SAP has available
   if (gate.on && !trims) {
-    const av = await gate.availOf(Array.from(rolls.keys()), urBatches);
+    const av = await gate.availOf(Array.from(rolls.keys()), urBatches, new Set(Array.from(rolls.entries()).filter(([, c]) => !!c.tn).map(([k]) => up(k))));
     const limited: Candidate[] = [];
     for (const r of rolls.values()) {
       const a = av.get(up(r.pallet));
@@ -9485,6 +9520,17 @@ export default {
     if (env.DB) env = { ...env, DB: meterDb(env.DB, meter) };
     const cors = corsHeaders(env, req);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    // v283: a request body must be a JSON object — `null`, a number, a string or an array is "not valid" (400), never a crash
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const orig = req;
+      req = new Proxy(orig, {
+        get(t, k) {
+          if (k === 'json') return async () => { const v: unknown = await t.json(); if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new SyntaxError('The request JSON must be an object'); return v; };
+          const x = Reflect.get(t, k, t);
+          return typeof x === 'function' ? (x as (...a: unknown[]) => unknown).bind(t) : x;
+        },
+      });
+    }
     let heavyRelease: (() => void) | null = null;
     let ck: string | null = null, cw = '';
     const fly = { mine: false };
