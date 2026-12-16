@@ -782,3 +782,10 @@ html.in-call .login-wrap::after, html.in-call .prof-hero::after { animation-play
 .ms-box .set-row > span:first-child { flex: 1 1 320px; min-width: 0; }
 .ms-box select { min-width: 0; max-width: 100%; }
 @media (max-width: 720px) { .ms-box select, .ms-box .set-row .row, .ms-box .set-row .row input { width: 100%; } }
+.ms-pc { grid-template-columns: 1fr auto; }
+.ms-pc .bad { color: #ff8fa3; font-weight: 600; }
+.ms-fresh { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 6px; }
+.ms-fresh code { font-family: var(--fx-mono); font-size: 12px; overflow-wrap: anywhere; padding: 4px 6px; border-radius: 6px; background: rgba(255, 255, 255, .06); }
+@media (max-width: 720px) { .ms-fresh { grid-template-columns: 1fr auto; } .ms-fresh span { grid-column: 1 / -1; } }
+.ms-mode { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+.ms-mode select { min-width: 0; max-width: 100%; flex: 1 1 280px; }

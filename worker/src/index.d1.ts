@@ -787,7 +787,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 181; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 184; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5154,6 +5154,28 @@ async function inboxKeyOk(env: Env, req: Request): Promise<void> {
   let h = ''; try { h = row ? (JSON.parse(row.v) as { hash: string }).hash : ''; } catch { h = ''; }
   if (!h || h !== (await sha256hex(k))) throw new HttpError(401, 'This Email auto key is not right (made again or removed in Settings → Email auto).');
 }
+/** v277: the MAS Mailer program's own key */
+async function mailerKeyOk(env: Env, req: Request): Promise<void> {
+  const k = (req.headers.get('X-Mailer-Key') || '').trim();
+  if (!/^mml_[A-Za-z0-9]{20,}$/.test(k)) throw new HttpError(401, 'MAS Mailer key needed (X-Mailer-Key) — Settings → Email auto → Mail sending.');
+  const row = await env.DB.prepare("SELECT v FROM config WHERE k = 'mailer_key'").first<{ v: string }>();
+  let h = ''; try { h = row ? (JSON.parse(row.v) as { hash: string }).hash : ''; } catch { h = ''; }
+  if (!h || h !== (await sha256hex(k))) throw new HttpError(401, 'This MAS Mailer key is not right (made again or removed in Settings → Email auto).');
+}
+/** v280: when MAS Mailer sends — 'overflow' (default): only what the Gmail script could not send because its daily limit
+ *  is used up; 'first': every Packing List / written mail first (the script is the backup) */
+async function mailerMode(env: Env): Promise<'overflow' | 'first'> {
+  try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'mailer_mode'").first<{ v: string }>(); return r?.v === 'first' ? 'first' : 'overflow'; } catch { return 'overflow'; }
+}
+/** v277: when the MAS Mailer program last asked for mail (online = in the last 3 minutes) */
+async function mailerSeen(env: Env): Promise<{ at: string; host: string; ver: string; sent: number; err: string | null; online: boolean } | null> {
+  try {
+    const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'mailer_seen'").first<{ v: string }>();
+    if (!r) return null;
+    const o = JSON.parse(r.v) as { at: string; host: string; ver: string; sent: number; err: string | null };
+    return { ...o, online: Date.now() - Date.parse(o.at) < 180e3 };
+  } catch { return null; }
+}
 /** v237: D1 busy for a moment (overloaded / queued) — wait a little and try the same statement again (at most 4 times) */
 async function d1Retry<T>(fn: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
@@ -5222,7 +5244,7 @@ type InboxOpts = {
   /** v276: the Gmail script already replied to the thread (only its mail to the saved addresses waits for Gmail's limit) */
   replied?: boolean;
   /** v275: the worker's own sending (Cloudflare Email Service / Microsoft 365) — ok: the Gmail script does not send it again */
-  direct?: { at: string; ok: boolean; via?: string; err?: string; pending?: boolean };
+  direct?: { at: string; ok: boolean; via?: string; err?: string; pending?: boolean; n?: number };
 };
 const optsOf = (v: unknown): InboxOpts => { try { return v ? JSON.parse(String(v)) as InboxOpts : {}; } catch { return {}; } };
 /** the Pick IDs of a mail's Picks — in the mail's system */
@@ -6060,7 +6082,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/outbox' && req.method === 'GET') {
     await inboxKeyOk(env, req);
     // v233: 'confirm' = the plan report goes to everyone on the mail (reply all) with the Pick ID; Pick all matched waits for an OK
-    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.from_addr, m.status, m.note, m.rid, m.pl_token, m.opts FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer', 'mailpl', 'compose') ORDER BY m.id LIMIT 20").all<Row>()).results;
+    const rows = (await env.DB.prepare("SELECT m.id, m.msg_id, m.thread_id, m.subject, m.from_addr, m.status, m.note, m.rid, m.pl_token, m.opts, m.at, m.upd_at FROM inbox_mail m WHERE m.reply_at IS NULL AND m.status IN ('done', 'error', 'check', 'confirm', 'deleted', 'answer', 'mailpl', 'compose') ORDER BY m.id LIMIT 20").all<Row>()).results;
     const ids = rows.map((m) => Number(m.id));
     const files = ids.length ? (await env.DB.prepare("SELECT id, mail_id, name, kind FROM inbox_file WHERE kind IN ('pl', 'rep', 'ans', 'cmp') AND mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id").bind(JSON.stringify(ids)).all<Row>()).results : [];
     const picksOf = await inboxPicks(env0, rows);
@@ -6071,6 +6093,12 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     // …and one the worker is sending right now waits (a few seconds; at most 3 minutes if that send never came back)
     const busyNow = (m: Row) => { const d = optsOf(m.opts).direct; return !!d?.pending && Date.now() - Date.parse(d.at) < 180e3; };
     for (let i = rows.length - 1; i >= 0; i--) if (busyNow(rows[i])) rows.splice(i, 1);
+    // v277: an MAS Mailer PC that is online gets the first 2 minutes on a new Packing List / written mail
+    const pc = await mailerSeen(env);
+    if (pc?.online && (await mailerMode(env)) === 'first') for (let i = rows.length - 1; i >= 0; i--) {
+      const m = rows[i]; const d = optsOf(m.opts).direct;
+      if (['mailpl', 'compose', 'done'].includes(String(m.status)) && !d && sendOf.has(Number(m.id)) && Date.now() - Date.parse(String(m.upd_at ?? m.at)) < 120e3) rows.splice(i, 1);
+    }
     return json({ mails: rows.map((m) => {
       const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' || m.status === 'mailpl' ? 'pl' : m.status === 'answer' ? 'ans' : m.status === 'compose' ? 'cmp' : '';
       const att = files.filter((f) => f.mail_id === m.id && f.kind === kind).map((f) => ({ id: f.id, name: f.name }));
@@ -6252,6 +6280,131 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     // v275: straight away from the worker when it can; else the Gmail script on its next run
     const direct = await mailDirect(env0, id, await siteOf(env, req)).catch((e) => ({ ok: false, err: mailErr(e) }));
     return json({ ok: true, direct });
+  }
+  // ---------------------------------------------------------------- v277 (API 182): MAS Mailer — the office PC program
+  // that sends the Packing List mails and the written mails by Gmail SMTP (500 a day, not the script's 100). Its own key
+  // (X-Mailer-Key): it can only take a mail to send, read its files and say how it went — never read the inbox.
+  if (p === '/api/inbox/mailer/key') {
+    const s = await requireUser(env, req, 'admin');
+    if (req.method === 'POST') {
+      const key = 'mml_' + b64url(crypto.getRandomValues(new Uint8Array(24)).buffer as ArrayBuffer).replace(/[^A-Za-z0-9]/g, '');
+      const hash = await sha256hex(key);
+      await d1Retry(() => env.DB.batch([
+        env.DB.prepare("INSERT INTO config (k, v) VALUES ('mailer_key', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(JSON.stringify({ hash, by: s.u, at: now() })),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', 'Made the MAS Mailer key (the old one stops working)'),
+      ]));
+      return json({ ok: true, key, api: new URL(req.url).origin });
+    }
+    if (req.method === 'DELETE') {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM config WHERE k IN ('mailer_key', 'mailer_seen')"),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', 'Removed the MAS Mailer key'),
+      ]);
+      return json({ ok: true });
+    }
+    const k = await env.DB.prepare("SELECT v FROM config WHERE k = 'mailer_key'").first<{ v: string }>();
+    let o: { by?: string; at?: string } = {}; try { o = k ? JSON.parse(k.v) : {}; } catch { o = {}; }
+    const seen = await mailerSeen(env);
+    // recipients the PC sent to in the last 24 hours (Gmail counts the same way, about 500 a day)
+    const sum = await env.DB.prepare("SELECT COALESCE(SUM(json_extract(opts, '$.direct.n')), 0) n FROM inbox_mail WHERE json_extract(opts, '$.direct.via') = 'pc' AND json_extract(opts, '$.direct.ok') = 1 AND json_extract(opts, '$.direct.at') > ?").bind(new Date(Date.now() - 86400e3).toISOString()).first<{ n: number }>().catch(() => null);
+    return json({ set: !!k, by: o.by ?? null, at: o.at ?? null, mode: await mailerMode(env), seen: seen ? { ...seen, sent: Number(sum?.n ?? seen.sent) } : null });
+  }
+  if (p === '/api/inbox/mailer/mode' && req.method === 'POST') {
+    const s = await requireUser(env, req, 'admin');
+    const b = (await req.json().catch(() => ({}))) as { mode?: string };
+    const mode = b.mode === 'first' ? 'first' : 'overflow';
+    await d1Retry(() => env.DB.batch([
+      env.DB.prepare("INSERT INTO config (k, v) VALUES ('mailer_mode', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(mode),
+      env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `MAS Mailer sends: ${mode === 'first' ? 'every mail first' : 'only when the Gmail limit is used up'}`),
+    ]));
+    return json({ ok: true, mode });
+  }
+  if (p.startsWith('/api/inbox/mailer/')) {
+    await mailerKeyOk(env, req);
+    const host = String(req.headers.get('X-Mailer-Host') ?? '').replace(/[^\w .@()-]/g, '').slice(0, 60);
+    const ver = String(req.headers.get('X-Mailer-Version') ?? '').replace(/[^\w .()-]/g, '').slice(0, 30);
+    // the mails waiting to be sent (oldest first): a Packing List / a written mail not sent yet, or the Packing List of an
+    // Email auto mail; not one a sender has now, nor one that failed in the last 30 minutes (the Gmail script takes that)
+    if (p === '/api/inbox/mailer/queue' && req.method === 'GET') {
+      const sentToday = Number(new URL(req.url).searchParams.get('sent') ?? 0) || 0;
+      await env.DB.prepare("INSERT INTO config (k, v) VALUES ('mailer_seen', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+        .bind(JSON.stringify({ at: now(), host, ver, sent: sentToday, err: String(new URL(req.url).searchParams.get('err') ?? '').slice(0, 200) || null })).run();
+      const rows = (await env.DB.prepare(
+        "SELECT id, msg_id, thread_id, subject, from_addr, status, note, rid, pl_token, opts, upd_at FROM inbox_mail WHERE reply_at IS NULL AND status IN ('mailpl', 'compose', 'done') ORDER BY id LIMIT 30",
+      ).all<Row>()).results;
+      const overflow = (await mailerMode(env)) === 'overflow';
+      const free = rows.filter((m) => {
+        const d = optsOf(m.opts).direct;
+        // v280: in 'overflow' mode only what the Gmail script left waiting for its daily limit
+        if (overflow && !optsOf(m.opts).sent?.waiting) return false;
+        if (d?.ok) return false;
+        if (d?.pending && Date.now() - Date.parse(d.at) < 180e3) return false;
+        if (d && !d.ok && !d.pending && d.err && Date.now() - Date.parse(d.at) < 30 * 60e3) return false;
+        return true;
+      }).slice(0, 10);
+      if (!free.length) return json({ mails: [] });
+      const ids = free.map((m) => Number(m.id));
+      const files = (await env.DB.prepare(`SELECT id, mail_id, name, kind, mime, size FROM inbox_file WHERE mail_id IN (${ids.map(() => '?').join(',')}) AND kind IN ('pl', 'cmp') ORDER BY id`).bind(...ids).all<Row>()).results;
+      const { sendOf } = await inboxSendsOf(env0, env, free, files, await inboxPicks(env0, free), await siteOf(env, req));
+      const mails = free.filter((m) => sendOf.get(Number(m.id))?.to.length).map((m) => {
+        const snd = sendOf.get(Number(m.id)) as InboxSend;
+        const kind = String(m.status) === 'compose' ? 'cmp' : 'pl';
+        const fs = files.filter((f) => Number(f.mail_id) === Number(m.id) && f.kind === kind);
+        return { id: Number(m.id), ...snd, files: (kind === 'pl' ? fs.slice(-1) : fs).map((f) => ({ id: Number(f.id), name: f.name, mime: f.mime || 'application/octet-stream', size: Number(f.size ?? 0) })) };
+      });
+      return json({ mails });
+    }
+    // take one (so the Gmail script and a second PC leave it alone for 3 minutes)
+    if (p === '/api/inbox/mailer/claim' && req.method === 'POST') {
+      const b = (await req.json().catch(() => ({}))) as { id?: number };
+      const id = Number(b.id);
+      const m = await env.DB.prepare('SELECT opts, reply_at, status FROM inbox_mail WHERE id = ?').bind(id).first<Row>();
+      if (!m || m.reply_at || !['mailpl', 'compose', 'done'].includes(String(m.status))) return json({ ok: false, why: 'gone' });
+      const o = optsOf(m.opts); const d = o.direct;
+      if (d?.ok || (d?.pending && Date.now() - Date.parse(d.at) < 180e3)) return json({ ok: false, why: 'taken' });
+      o.direct = { at: now(), ok: false, pending: true, via: 'pc' };
+      await d1Retry(() => env.DB.prepare('UPDATE inbox_mail SET opts = ?, upd_at = ? WHERE id = ?').bind(JSON.stringify(o), now(), id).run());
+      return json({ ok: true });
+    }
+    // a file of a mail it took
+    if (p === '/api/inbox/mailer/file' && req.method === 'GET') {
+      const fid = Number(new URL(req.url).searchParams.get('id'));
+      const f = await env.DB.prepare("SELECT f.id, f.name, f.mime, f.mail_id FROM inbox_file f WHERE f.id = ? AND f.kind IN ('pl', 'cmp')").bind(fid).first<Row>();
+      if (!f) throw new HttpError(404, 'No such file.');
+      const b64 = await inboxB64(env, fid);
+      // v278: raw bytes for the PowerShell MAS Mailer (Windows PowerShell 5.1 cannot read JSON over 2 MB)
+      if (new URL(req.url).searchParams.get('raw') === '1') {
+        const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(String(f.name)), 'X-File-Mime': encodeURIComponent(String(f.mime || 'application/octet-stream')), 'Cache-Control': 'no-store' } });
+      }
+      return json({ name: f.name, mime: f.mime || 'application/octet-stream', b64 });
+    }
+    // how it went: ok — sent by the PC (the Gmail script does not send it again); not ok — the Gmail script sends it
+    if (p === '/api/inbox/mailer/done' && req.method === 'POST') {
+      const b = (await req.json().catch(() => ({}))) as { id?: number; ok?: boolean; err?: unknown; n?: number; release?: boolean };
+      const id = Number(b.id);
+      const m = await env.DB.prepare('SELECT opts, status FROM inbox_mail WHERE id = ?').bind(id).first<Row>();
+      if (!m) return json({ ok: false });
+      const o = optsOf(m.opts); const at = now();
+      if (b.ok) {
+        o.direct = { at, ok: true, via: 'pc', n: Math.max(0, Math.min(500, Number(b.n) || 0)) };
+        o.sent = { at, ok: true, via: 'pc', tries: (o.sent?.tries ?? 0) + 1 };
+        await d1Retry(() => (String(m.status) !== 'done'
+          ? env.DB.prepare('UPDATE inbox_mail SET opts = ?, reply_at = ?, upd_at = ? WHERE id = ?').bind(JSON.stringify(o), at, at, id)
+          : env.DB.prepare('UPDATE inbox_mail SET opts = ?, upd_at = ? WHERE id = ?').bind(JSON.stringify(o), at, id)).run());
+      } else if (b.release) {
+        // v278: the PC could not sign in to Gmail / lost the network — the mail is not at fault: back to the queue as it was
+        delete o.direct;
+        await d1Retry(() => env.DB.prepare('UPDATE inbox_mail SET opts = ?, upd_at = ? WHERE id = ?').bind(JSON.stringify(o), at, id).run());
+      } else {
+        o.direct = { at, ok: false, via: 'pc', err: `MAS Mailer${host ? ` (${host})` : ''}: ${String(b.err ?? 'failed').replace(/\s+/g, ' ').slice(0, 240)}` };
+        await d1Retry(() => env.DB.prepare('UPDATE inbox_mail SET opts = ?, upd_at = ? WHERE id = ?').bind(JSON.stringify(o), at, id).run());
+      }
+      await inboxPing(env, id);
+      return json({ ok: true });
+    }
+    void ver;
+    throw new HttpError(404, 'Not found.');
   }
   // v275: how mail is sent (Admin) — GET: what is set up; POST {via}: the order
   if (p === '/api/inbox/mailvia') {

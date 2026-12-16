@@ -338,7 +338,7 @@ function Inner() {
               {!!m.picks?.length && <div className="small">{m.picks.map((x) => <span key={x.rid} className="ea-pick">Pick ID <b className="mono">{x.pick_id || '—'}</b> <span className="mono muted">{x.rid}</span></span>)}</div>}
               {m.note && <div className="small muted">{m.note}</div>}
               {sentBad(m) && <div className="notice bad small">Gmail did not send it: {m.opts?.sent?.err}</div>}
-              {gmailWait(m) && <div className="notice warn small">Gmail&apos;s daily sending limit is used up — this waits in the queue and goes by itself when the limit resets (within 24 hours). Nothing to do.</div>}
+              {gmailWait(m) && <div className="notice warn small">Gmail&apos;s daily sending limit is used up — MAS Mailer sends it in a minute if it is running on a PC; if not, it waits in the queue and goes by itself when the limit resets (within 24 hours). Nothing to do.</div>}
               {m.opts?.direct?.pending && !m.reply_at && <div className="notice small">Sending…</div>}
               {m.opts?.direct && !m.opts.direct.ok && !m.opts.direct.pending && !m.reply_at && <div className="notice warn small">The system could not send it ({m.opts.direct.err}) — the Gmail script sends it on its next run.</div>}
               {m.status === 'done' && m.opts?.direct?.ok && <div className="small muted">Packing List to the saved addresses: sent by {WAY[String(m.opts.direct.via)] ?? m.opts.direct.via} ✓</div>}
