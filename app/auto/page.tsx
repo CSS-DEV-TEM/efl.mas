@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Shell, { useShell } from '@/components/Shell';
 import PickWorkspace, { type BotJob, type BotRun, type DayPL } from '@/components/PickWorkspace';
 import { api, setDivOverride } from '@/lib/api';
+import { WAY } from '@/components/MailSending';
 import { askConfirm } from '@/lib/ask';
 import { planReportBytes, type PlanReportRes } from '@/components/PlanReport';
 import type { Line } from '@/lib/calc';
@@ -285,9 +286,14 @@ function Inner() {
     catch (e) { toast(e instanceof Error ? e.message : 'Could not skip.'); }
   };
   const pill = (s: string) => ({ new: 'accent', check: 'warn', upload: 'accent', waiting: 'warn', working: 'accent', confirm: 'warn', go: 'accent', delete: 'bad', deleted: 'bad', gone: '', done: 'ok', error: 'bad', skip: '', answer: 'ok', loading: 'accent', mailpl: 'ok' } as Record<string, string>)[s] ?? '';
+  const gmailWait = (m: InboxMail) => !m.reply_at && !!m.opts?.sent?.waiting;
   const sentBad = (m: InboxMail) => !!m.reply_at && !!m.opts?.sent && !m.opts.sent.ok && !!m.opts.sent.err;
   const resend = async (m: InboxMail) => {
-    try { await api('/api/inbox/resend', { method: 'POST', body: { id: m.id } }); toast('Sent again — the Gmail script sends it on its next run'); void load(); }
+    try {
+      const r = await api<{ direct?: { ok: boolean; via?: string; err?: string; skipped?: string } }>('/api/inbox/resend', { method: 'POST', body: { id: m.id } });
+      toast(r.direct?.ok ? `Sent by ${WAY[String(r.direct.via)] ?? r.direct.via} ✓` : 'Sent again — the Gmail script sends it on its next run');
+      void load();
+    }
     catch (e) { toast(e instanceof Error ? e.message : 'Could not send again'); }
   };
   const said = (s: string) => ({ check: 'waiting for system / plant', upload: 'confirmed — uploading', confirm: 'waiting for OK', go: 'confirmed', delete: 'to delete', deleted: 'Pick deleted', gone: 'Pick deleted', answer: 'data sent', loading: 'receiving files…', mailpl: 'PL to mail' } as Record<string, string>)[s] ?? s;
@@ -323,7 +329,7 @@ function Inner() {
           <div className="ea-list">{mails.map((m) => (
             <article key={m.id} className={`ea-mail s-${m.status}`}>
               <header>
-                <span className={`pill ${sentBad(m) ? 'bad' : pill(m.status)}`}>{busy === m.id ? 'working…' : sentBad(m) ? 'Not sent' : m.status === 'mailpl' && m.reply_at ? (m.opts?.sent?.ok ? 'PL mailed ✓' : 'PL mailed') : m.status === 'mailpl' ? 'PL to mail…' : said(m.status)}</span>
+                <span className={`pill ${sentBad(m) ? 'bad' : gmailWait(m) ? 'warn' : pill(m.status)}`}>{busy === m.id ? 'working…' : sentBad(m) ? 'Not sent' : gmailWait(m) ? 'Waiting · Gmail limit' : m.status === 'mailpl' && m.reply_at ? (m.opts?.sent?.ok ? `PL mailed ✓${m.opts.direct?.ok ? ` · ${WAY[String(m.opts.direct.via)] ?? ''}` : ''}` : 'PL mailed') : m.status === 'mailpl' ? 'PL to mail…' : said(m.status)}</span>
                 <b>{m.subject || '(no subject)'}</b>
                 <small className="muted">{m.from_addr} · {new Date(m.at).toLocaleString()}</small>
                 {m.opts?.div && <span className={`pill ${m.opts.div === 'kreeda' ? 'warn' : ''}`}>{SYS(m.opts.div)}</span>}
@@ -332,6 +338,10 @@ function Inner() {
               {!!m.picks?.length && <div className="small">{m.picks.map((x) => <span key={x.rid} className="ea-pick">Pick ID <b className="mono">{x.pick_id || '—'}</b> <span className="mono muted">{x.rid}</span></span>)}</div>}
               {m.note && <div className="small muted">{m.note}</div>}
               {sentBad(m) && <div className="notice bad small">Gmail did not send it: {m.opts?.sent?.err}</div>}
+              {gmailWait(m) && <div className="notice warn small">Gmail&apos;s daily sending limit is used up — this waits in the queue and goes by itself when the limit resets (within 24 hours). Nothing to do.</div>}
+              {m.opts?.direct?.pending && !m.reply_at && <div className="notice small">Sending…</div>}
+              {m.opts?.direct && !m.opts.direct.ok && !m.opts.direct.pending && !m.reply_at && <div className="notice warn small">The system could not send it ({m.opts.direct.err}) — the Gmail script sends it on its next run.</div>}
+              {m.status === 'done' && m.opts?.direct?.ok && <div className="small muted">Packing List to the saved addresses: sent by {WAY[String(m.opts.direct.via)] ?? m.opts.direct.via} ✓</div>}
               {canRun && m.reply_at && ['mailpl', 'compose'].includes(m.status) && (
                 <div className="row small">
                   <button className="btn sm" disabled={busy === m.id} onClick={() => void resend(m)} title="The Gmail script sends it again on its next run (within a few minutes)">↻ Send again</button>

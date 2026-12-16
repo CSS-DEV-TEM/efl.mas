@@ -17,6 +17,16 @@ export interface Env {
   /** v266: Cloudflare Realtime TURN (dashboard → Realtime → TURN) — set both as Secrets, never in code. Without them calls use STUN only (fine inside one office network) */
   TURN_KEY_ID?: string;
   TURN_KEY_TOKEN?: string;
+  /** v275: mail straight from the worker — Cloudflare Email Service (a "Send email" binding named EMAIL + MAIL_FROM,
+   *  an address of a domain onboarded to Email Sending) and / or Microsoft 365 (an Entra app with Mail.Send:
+   *  MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET as Secrets, MS_SENDER = the mailbox it sends as). The Gmail script
+   *  stays for reading and replying to the planner team's mails, and sends whatever these could not. */
+  EMAIL?: { send(m: unknown): Promise<{ messageId?: string }> };
+  MAIL_FROM?: string;
+  MS_TENANT_ID?: string;
+  MS_CLIENT_ID?: string;
+  MS_CLIENT_SECRET?: string;
+  MS_SENDER?: string;
   JWT_SECRET?: string; // optional: a random key is created and kept in D1 when not set
   ADMIN_USER?: string;
   ADMIN_PASSWORD?: string;
@@ -777,7 +787,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 179; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 181; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -5208,7 +5218,11 @@ type InboxOpts = {
   /** v250: what the AI read in the mail's text (a hint only — the person still confirms) */
   aiHint?: AiHint | null;
   /** v274: what the Gmail script said after sending (script v2 and later; older scripts say nothing) */
-  sent?: { at: string; ok: boolean; err?: string; tries?: number };
+  sent?: { at: string; ok: boolean; err?: string; tries?: number; via?: string; waiting?: boolean };
+  /** v276: the Gmail script already replied to the thread (only its mail to the saved addresses waits for Gmail's limit) */
+  replied?: boolean;
+  /** v275: the worker's own sending (Cloudflare Email Service / Microsoft 365) — ok: the Gmail script does not send it again */
+  direct?: { at: string; ok: boolean; via?: string; err?: string; pending?: boolean };
 };
 const optsOf = (v: unknown): InboxOpts => { try { return v ? JSON.parse(String(v)) as InboxOpts : {}; } catch { return {}; } };
 /** the Pick IDs of a mail's Picks — in the mail's system */
@@ -6051,68 +6065,12 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     const files = ids.length ? (await env.DB.prepare("SELECT id, mail_id, name, kind FROM inbox_file WHERE kind IN ('pl', 'rep', 'ans', 'cmp') AND mail_id IN (SELECT value FROM json_each(?1)) ORDER BY id").bind(JSON.stringify(ids)).all<Row>()).results : [];
     const picksOf = await inboxPicks(env0, rows);
     const site = await siteOf(env, req);
-    // v242: a Packing List made by Email auto also goes to the addresses saved in Settings (a separate mail, with a summary)
-    const plTo = await inboxPlTo(env);
-    // v252: the plant summary (with the JOB IDs) of each Packing List mail
-    const sumOf = new Map<number, { text: string; html: string; jobs: Map<string, string> }>();
-    for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
-      try { const sm = await plantSummary(inboxEnv(env0, optsOf(m.opts).div ?? 'active'), String(m.rid ?? '').split(',').filter(Boolean)); if (sm) sumOf.set(Number(m.id), sm); } catch { /* the mail goes without it */ }
-      // v259: then the Dashboard's Simple plant card of the Pick(s)
-      const cs = optsOf(m.opts).cards ?? [];
-      if (cs.length) { const sm = sumOf.get(Number(m.id)); sumOf.set(Number(m.id), { text: sm ? `${sm.text}\n\n${cardsText(cs)}` : cardsText(cs), html: `${sm?.html ?? ''}${cardsHtml(cs)}`, jobs: sm?.jobs ?? new Map() }); }
-    }
-    const sendOf = new Map<number, { to: string[]; subject: string; text: string; html: string }>();
-    if (plTo.length) {
-      for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
-        const o = optsOf(m.opts); const d: InboxDiv = o.div ?? 'active'; const e = inboxEnv(env0, d);
-        const rids = String(m.rid ?? '').split(',').filter(Boolean);
-        const pk = picksOf(m);
-        const parts: { rid: string; uid: string; lines: number; qty: number; pLines: number; pQty: number; rolls: number }[] = [];
-        for (const r of rids) {
-          const pl = await e.DB.prepare('SELECT COUNT(*) n, ROUND(COALESCE(SUM(qty), 0), 3) q FROM plan WHERE week = ?').bind(r).first<Row>();
-          // v259: rolls as on the Packing List (a pallet picked in pieces counts once)
-          const pc = await e.DB.prepare("SELECT COUNT(DISTINCT pallet) n, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(DISTINCT so || '|' || li || '|' || item) l FROM picks WHERE week = ? AND cancelled_at IS NULL").bind(r).first<Row>();
-          parts.push({ rid: r, uid: pk.find((x) => x.rid === r)?.pick_id ?? '', lines: Number(pl?.n ?? 0), qty: Number(pl?.q ?? 0), pLines: Number(pc?.l ?? 0), pQty: Number(pc?.q ?? 0), rolls: Number(pc?.n ?? 0) });
-        }
-        const [day, plant] = [rids[0]?.slice(0, 10) ?? '', rids[0]?.split('~')[1] ?? ''];
-        const dd = day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}` : '';
-        const sys = d === 'kreeda' ? 'MAS Kreeda' : 'MAS Active';
-        // v245: a Packing List of Pick & Dispatch (manual) — the kinds its picks were made with
-        let kind = o.kind === 'offsite' ? 'Offsite' : `Normal · ${o.tally === false ? 'no cut roll tally' : 'cut roll tally'}`;
-        if (m.status === 'mailpl') {
-          const ks = new Set<string>();
-          for (const r of rids) for (const k of (await e.DB.prepare('SELECT DISTINCT kind FROM pick_req WHERE week = ? AND cancelled_at IS NULL').bind(r).all<Row>()).results) ks.add(String(k.kind ?? 'normal'));
-          kind = ks.size ? Array.from(ks).map((k) => (k === 'offsite' ? 'Offsite' : k.charAt(0).toUpperCase() + k.slice(1))).join(' + ') : '—';
-        }
-        const plf = files.filter((f) => f.mail_id === m.id && f.kind === 'pl').slice(-1)[0];
-        const link = m.pl_token ? plLink(site, String(m.pl_token)) : null;
-        const r3x = (v: number) => Math.round(v * 1000) / 1000;
-        const tot = parts.reduce((a, x) => ({ lines: a.lines + x.lines, qty: r3x(a.qty + x.qty), pLines: a.pLines + x.pLines, pQty: r3x(a.pQty + x.pQty), rolls: a.rolls + x.rolls }), { lines: 0, qty: 0, pLines: 0, pQty: 0, rolls: 0 });
-        const text = [
-          `Packing List — ${sys} · ${plant} · ${dd}`, '',
-          `Pick ID: ${parts.map((x) => `${x.uid} (${x.rid})`).join(', ')}`,
-          ...(() => { const j = parts.map((x) => sumOf.get(Number(m.id))?.jobs.get(x.rid)).filter(Boolean); return j.length ? [`JOB ID: ${j.join(', ')}`] : []; })(),
-          `Pick: ${kind}`,
-          `Plan: ${tot.lines} lines · QTY ${tot.qty}`,
-          `Picked: ${tot.pLines} lines · ${tot.rolls} rolls · QTY ${tot.pQty}`,
-          `Not picked: ${Math.max(0, tot.lines - tot.pLines)} lines · QTY ${r3x(Math.max(0, tot.qty - tot.pQty))}`,
-          `Packing List: ${plf?.name ?? ''} (attached)`,
-          ...(link ? [`Open it in the system (sign in): ${link}`] : []),
-          '', ...(m.status === 'mailpl' ? [] : [`Run: ${String(m.note ?? '')}`]),
-          m.status === 'mailpl' ? `Made on Pick & Dispatch by ${String(m.from_addr ?? '')}` : `Mail: “${String(m.subject ?? '')}” from ${String(m.from_addr ?? '')}`,
-          ...(sumOf.get(Number(m.id)) ? ['', sumOf.get(Number(m.id))!.text] : []),
-        ].join('\n');
-        sendOf.set(Number(m.id), {
-          to: plTo, subject: `Packing List · ${plant} · ${dd} · ${parts.map((x) => x.uid).join(', ')} (${sys})`, text,
-          html: inboxCard({ status: 'done', div: d, picks: pk, text: (sumOf.get(Number(m.id)) ? text.slice(0, text.indexOf('\n\nPlant summary')) : text).split('\n').slice(2).join('\n'), link, plName: plf ? String(plf.name) : null, files: plf ? [String(plf.name)] : [], table: sumOf.get(Number(m.id))?.html ?? null }),
-        });
-      }
-    }
-    // v265: a mail written in the system (Profile → Mail): the script sends it as it is, with its files
-    for (const m of rows.filter((x) => x.status === 'compose')) {
-      const o = optsOf(m.opts) as { to?: string[]; subject?: string; text?: string; html?: string };
-      if (o.to?.length) sendOf.set(Number(m.id), { to: o.to, subject: String(o.subject ?? m.subject ?? ''), text: String(o.text ?? ''), html: String(o.html ?? '') });
-    }
+    const { sendOf, sumOf } = await inboxSendsOf(env0, env, rows, files, picksOf, site);
+    // v275: the worker already sent this one itself (Cloudflare / Microsoft 365) — the script only replies to the thread
+    for (const m of rows) if (optsOf(m.opts).direct?.ok) sendOf.delete(Number(m.id));
+    // …and one the worker is sending right now waits (a few seconds; at most 3 minutes if that send never came back)
+    const busyNow = (m: Row) => { const d = optsOf(m.opts).direct; return !!d?.pending && Date.now() - Date.parse(d.at) < 180e3; };
+    for (let i = rows.length - 1; i >= 0; i--) if (busyNow(rows[i])) rows.splice(i, 1);
     return json({ mails: rows.map((m) => {
       const kind = m.status === 'confirm' ? 'rep' : m.status === 'done' || m.status === 'mailpl' ? 'pl' : m.status === 'answer' ? 'ans' : m.status === 'compose' ? 'cmp' : '';
       const att = files.filter((f) => f.mail_id === m.id && f.kind === kind).map((f) => ({ id: f.id, name: f.name }));
@@ -6125,7 +6083,7 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
       const own = m.status === 'answer' ? (o as { html?: string }).html ?? null : null;
       const txt = ['check', 'confirm', 'answer'].includes(String(m.status)) ? String(o.ask ?? '') : String(m.note ?? (m.status === 'deleted' ? 'The Pick was deleted.' : ''));
       const html = own ?? inboxCard({ status: String(m.status), title: String(m.note ?? '').split(' — ')[0], div: o.div ?? null, picks, text: txt, err: o.err ?? null, link: m.pl_token && m.status === 'done' ? plLink(site, String(m.pl_token)) : null, plName: m.status === 'done' ? (pl[0]?.name as string | undefined) ?? null : null, files: (m.status === 'check' ? [] : pl).map((f) => String(f.name)), table: m.status === 'done' ? sumOf.get(Number(m.id))?.html ?? null : null });
-      return { ...rest, send: sendOf.get(Number(m.id)) ?? null, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
+      return { ...rest, replied: !!o.replied, send: sendOf.get(Number(m.id)) ?? null, ask: ['check', 'confirm', 'answer'].includes(String(m.status)) ? o.ask ?? null : null, html, menu, err: o.err ?? null, div: o.div ?? 'active', att: m.status === 'check' ? [] : pl, pl_id: m.status === 'done' ? pl[0]?.id ?? null : null, pl_name: m.status === 'done' ? pl[0]?.name ?? null : null, picks, link: m.pl_token ? plLink(site, String(m.pl_token)) : null };
     }) });
   }
   // v234: a reply with no file — "OK" (Pick all matched may run) or "DELETE" (the Pick of the thread, or of the Pick ID in the
@@ -6252,14 +6210,25 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
   if (p === '/api/inbox/sent' && req.method === 'POST') {
     await inboxKeyOk(env, req);
     // v274: the script (v2) says if Gmail really sent it — {id, v: 2, err: '' | 'why'}; an older script sends {id} only
-    const b = (await req.json().catch(() => ({}))) as { id?: number; v?: number; err?: unknown };
+    const b = (await req.json().catch(() => ({}))) as { id?: number; v?: number; err?: unknown; wait?: boolean; replied?: boolean };
     const id = Number(b.id);
     if (Number(b.v) >= 2) {
-      const row = await env.DB.prepare('SELECT opts FROM inbox_mail WHERE id = ?').bind(id).first<{ opts: string | null }>();
+      const row = await env.DB.prepare('SELECT opts, status FROM inbox_mail WHERE id = ?').bind(id).first<{ opts: string | null; status: string }>();
       const o = optsOf(row?.opts);
       const err = typeof b.err === 'string' ? b.err.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
-      o.sent = { at: now(), ok: !err, ...(err ? { err } : {}), tries: (o.sent?.tries ?? 0) + 1 };
-      await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ?, opts = ? WHERE id = ?').bind(now(), now(), JSON.stringify(o), id).run();
+      // v276: Gmail's daily limit is used up — the mail stays in the queue and goes when the limit resets (the script tries
+      // every 5 minutes). Script v3 says so itself (wait); for a v2 script, a Packing List / written mail (nothing was
+      // replied to a thread) is kept waiting the same way.
+      const quota = /too many times for one day|daily limit/i.test(err);
+      const wait = !!b.wait || (quota && ['mailpl', 'compose'].includes(String(row?.status)));
+      if (wait) {
+        o.sent = { at: now(), ok: false, waiting: true, err: err || 'Gmail daily limit used up', tries: (o.sent?.tries ?? 0) + 1 };
+        if (b.replied) o.replied = true;
+        await env.DB.prepare('UPDATE inbox_mail SET upd_at = ?, opts = ? WHERE id = ?').bind(now(), JSON.stringify(o), id).run();
+      } else {
+        o.sent = { at: now(), ok: !err, ...(err ? { err } : {}), tries: (o.sent?.tries ?? 0) + 1 };
+        await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ?, opts = ? WHERE id = ?').bind(now(), now(), JSON.stringify(o), id).run();
+      }
     } else await env.DB.prepare('UPDATE inbox_mail SET reply_at = ?, upd_at = ? WHERE id = ?').bind(now(), now(), id).run();
     if (env.HUB) { try { await env.HUB.get(env.HUB.idFromName(hubName(env))).fetch('https://hub/broadcast', { method: 'POST', body: JSON.stringify({ type: 'inbox', id }) }); } catch { /* the page reads again */ } }
     return json({ ok: true });
@@ -6275,12 +6244,55 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     if (!['mailpl', 'compose', 'done'].includes(String(row.status))) throw new HttpError(400, 'Only a Packing List or a written mail can be sent again.');
     if (!row.reply_at) return json({ ok: true, waiting: true });
     if (String(row.status) === 'mailpl' && !(await inboxPlTo(env)).length) throw new HttpError(400, 'No Packing List addresses — add them in Settings → Email auto first.');
-    const o = optsOf(row.opts); if (o.sent) o.sent = { ...o.sent, ok: false, err: undefined };
+    const o = optsOf(row.opts); if (o.sent) o.sent = { ...o.sent, ok: false, err: undefined, waiting: undefined }; delete o.direct; delete o.replied;
     await d1Retry(() => env.DB.batch([
       env.DB.prepare('UPDATE inbox_mail SET reply_at = NULL, upd_at = ?, opts = ? WHERE id = ?').bind(now(), JSON.stringify(o), id),
       env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `Send again: ${String(row.subject ?? '').slice(0, 120)}`),
     ]));
-    return json({ ok: true });
+    // v275: straight away from the worker when it can; else the Gmail script on its next run
+    const direct = await mailDirect(env0, id, await siteOf(env, req)).catch((e) => ({ ok: false, err: mailErr(e) }));
+    return json({ ok: true, direct });
+  }
+  // v275: how mail is sent (Admin) — GET: what is set up; POST {via}: the order
+  if (p === '/api/inbox/mailvia') {
+    const s = await requireUser(env, req, 'admin');
+    if (req.method === 'POST') {
+      const b = (await req.json().catch(() => ({}))) as { via?: string };
+      const via = (['auto', 'cloudflare', 'm365', 'gmail'].includes(String(b.via)) ? String(b.via) : 'auto') as MailVia;
+      await d1Retry(() => env.DB.batch([
+        env.DB.prepare("INSERT INTO config (k, v) VALUES ('mail_via', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(via),
+        env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `Mail sending: ${via}`),
+      ]));
+    }
+    const ready = mailReady(env0);
+    const last = (await env.DB.prepare("SELECT json_extract(opts, '$.direct.via') via, json_extract(opts, '$.direct.ok') ok, json_extract(opts, '$.direct.err') err, json_extract(opts, '$.direct.at') at FROM inbox_mail WHERE json_extract(opts, '$.direct.at') IS NOT NULL ORDER BY json_extract(opts, '$.direct.at') DESC LIMIT 1").first<Row>().catch(() => null)) ?? null;
+    return json({
+      via: await mailViaOf(env),
+      cloudflare: { ready: ready.cloudflare, binding: !!env0.EMAIL, from: env0.MAIL_FROM ?? null },
+      m365: { ready: ready.m365, sender: env0.MS_SENDER ?? null, missing: (['MS_TENANT_ID', 'MS_CLIENT_ID', 'MS_CLIENT_SECRET', 'MS_SENDER'] as const).filter((k) => !env0[k]) },
+      last: last ? { via: last.via ?? null, ok: !!last.ok, err: last.err ?? null, at: last.at } : null,
+    });
+  }
+  // v275: a test mail (Admin) — each way that is set up, so the Admin sees which works
+  if (p === '/api/inbox/mailtest' && req.method === 'POST') {
+    const s = await requireUser(env, req, 'admin');
+    const b = (await req.json().catch(() => ({}))) as { to?: string };
+    const to = String(b.to ?? '').trim().toLowerCase();
+    if (!/^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i.test(to)) throw new HttpError(400, 'Give one e-mail address.');
+    const ready = mailReady(env0);
+    const m: MailOut = {
+      to: [to], subject: 'MAS Automate Pick — test mail', files: [],
+      text: `This is a test mail from MAS Automate Pick (Settings → Email auto → Mail sending), sent by ${s.u}.`,
+      html: `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px">This is a test mail from <b>MAS Automate Pick</b> (Settings → Email auto → Mail sending), sent by ${escHtml(s.u)}.</div>`,
+    };
+    const out: { via: string; ok: boolean; err?: string }[] = [];
+    for (const [key, fn] of [['cloudflare', viaCloudflare], ['m365', viaM365]] as const) {
+      if (!ready[key]) { out.push({ via: key, ok: false, err: 'not set up' }); continue; }
+      try { await fn(env0, { ...m, subject: `${m.subject} (${key === 'm365' ? 'Microsoft 365' : 'Cloudflare'})` }); out.push({ via: key, ok: true }); }
+      catch (e) { out.push({ via: key, ok: false, err: mailErr(e) }); }
+    }
+    await env.DB.prepare('INSERT INTO activity (at, username, action, detail) VALUES (?,?,?,?)').bind(now(), s.u, 'email-auto', `Test mail: ${out.map((x) => `${x.via} ${x.ok ? 'ok' : 'failed'}`).join(', ')}`).run();
+    return json({ results: out });
   }
   // v238: the planner team's addresses (Admin) — GET / POST {list}
   // v242: the addresses every Packing List goes to (Admin) — GET / POST {list}
@@ -6317,6 +6329,9 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     const id = Number(ins.meta.last_row_id);
     await inboxPut(env, id, { name: String(b.name ?? 'Packing_List.xlsx').slice(0, 150), mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b64: String(b.b64) }, 'pl');
     await d1Retry(() => env.DB.prepare("UPDATE inbox_mail SET status = 'mailpl' WHERE id = ?").bind(id).run());
+    // v275: the worker sends it itself (Cloudflare / Microsoft 365) when set up; else the Gmail script, as before
+    const job = mailDirect(env0, id, await siteOf(env, req)).catch((e) => { console.log('mail', id, String(e)); return null; });
+    if (ctx) ctx.waitUntil(job); else await job;
     return json({ ok: true, id, to: to.length });
   }
   if (p === '/api/inbox/from') {
@@ -6435,10 +6450,191 @@ async function handleInbox(env0: Env, req: Request, p: string, ctx?: ExecutionCo
     await env.DB.prepare("UPDATE inbox_mail SET opts = json_set(CASE WHEN json_valid(opts) THEN opts ELSE '{}' END, '$.cards', json(?)) WHERE id = ?").bind(JSON.stringify(cards), id).run();
     const t = m.pl_token || b64url(crypto.getRandomValues(new Uint8Array(18)).buffer as ArrayBuffer).replace(/[^A-Za-z0-9]/g, '');
     await env.DB.prepare("UPDATE inbox_mail SET status = 'done', rid = COALESCE(?, rid), pl_token = ?, note = ?, by_user = ?, upd_at = ?, reply_at = NULL WHERE id = ?").bind(b.rid ? String(b.rid) : null, t, String(b.note ?? '').slice(0, 2000), s.u, now(), id).run();
-    return json({ ok: true, link: plLink(await siteOf(env, req), t) });
+    const site = await siteOf(env, req);
+    // v275: the Packing List to the saved addresses goes from the worker when it can (the Gmail script still replies to the thread)
+    const job = mailDirect(env0, id, site).catch((e) => { console.log('mail', id, String(e)); return null; });
+    if (ctx) ctx.waitUntil(job); else await job;
+    return json({ ok: true, link: plLink(site, t) });
   }
-  void ctx;
   throw new HttpError(404, 'Unknown Email auto path.');
+}
+
+/** v275: the mail(s) each outbox row sends to addresses (a Packing List to the saved addresses, a mail written in the
+ *  system) — the same for the Gmail script (outbox) and for the worker's own sending (mailDirect) */
+type InboxSend = { to: string[]; subject: string; text: string; html: string };
+async function inboxSendsOf(env0: Env, env: Env, rows: Row[], files: Row[], picksOf: Awaited<ReturnType<typeof inboxPicks>>, site: string): Promise<{ sendOf: Map<number, InboxSend>; sumOf: Map<number, { text: string; html: string; jobs: Map<string, string> }> }> {
+    // v242: a Packing List made by Email auto also goes to the addresses saved in Settings (a separate mail, with a summary)
+  const plTo = await inboxPlTo(env);
+  // v252: the plant summary (with the JOB IDs) of each Packing List mail
+  const sumOf = new Map<number, { text: string; html: string; jobs: Map<string, string> }>();
+  for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
+    try { const sm = await plantSummary(inboxEnv(env0, optsOf(m.opts).div ?? 'active'), String(m.rid ?? '').split(',').filter(Boolean)); if (sm) sumOf.set(Number(m.id), sm); } catch { /* the mail goes without it */ }
+    // v259: then the Dashboard's Simple plant card of the Pick(s)
+    const cs = optsOf(m.opts).cards ?? [];
+    if (cs.length) { const sm = sumOf.get(Number(m.id)); sumOf.set(Number(m.id), { text: sm ? `${sm.text}\n\n${cardsText(cs)}` : cardsText(cs), html: `${sm?.html ?? ''}${cardsHtml(cs)}`, jobs: sm?.jobs ?? new Map() }); }
+  }
+  const sendOf = new Map<number, { to: string[]; subject: string; text: string; html: string }>();
+  if (plTo.length) {
+    for (const m of rows.filter((x) => (x.status === 'done' || x.status === 'mailpl') && files.some((f) => f.mail_id === x.id && f.kind === 'pl'))) {
+      const o = optsOf(m.opts); const d: InboxDiv = o.div ?? 'active'; const e = inboxEnv(env0, d);
+      const rids = String(m.rid ?? '').split(',').filter(Boolean);
+      const pk = picksOf(m);
+      const parts: { rid: string; uid: string; lines: number; qty: number; pLines: number; pQty: number; rolls: number }[] = [];
+      for (const r of rids) {
+        const pl = await e.DB.prepare('SELECT COUNT(*) n, ROUND(COALESCE(SUM(qty), 0), 3) q FROM plan WHERE week = ?').bind(r).first<Row>();
+        // v259: rolls as on the Packing List (a pallet picked in pieces counts once)
+        const pc = await e.DB.prepare("SELECT COUNT(DISTINCT pallet) n, ROUND(COALESCE(SUM(qty), 0), 3) q, COUNT(DISTINCT so || '|' || li || '|' || item) l FROM picks WHERE week = ? AND cancelled_at IS NULL").bind(r).first<Row>();
+        parts.push({ rid: r, uid: pk.find((x) => x.rid === r)?.pick_id ?? '', lines: Number(pl?.n ?? 0), qty: Number(pl?.q ?? 0), pLines: Number(pc?.l ?? 0), pQty: Number(pc?.q ?? 0), rolls: Number(pc?.n ?? 0) });
+      }
+      const [day, plant] = [rids[0]?.slice(0, 10) ?? '', rids[0]?.split('~')[1] ?? ''];
+      const dd = day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}` : '';
+      const sys = d === 'kreeda' ? 'MAS Kreeda' : 'MAS Active';
+      // v245: a Packing List of Pick & Dispatch (manual) — the kinds its picks were made with
+      let kind = o.kind === 'offsite' ? 'Offsite' : `Normal · ${o.tally === false ? 'no cut roll tally' : 'cut roll tally'}`;
+      if (m.status === 'mailpl') {
+        const ks = new Set<string>();
+        for (const r of rids) for (const k of (await e.DB.prepare('SELECT DISTINCT kind FROM pick_req WHERE week = ? AND cancelled_at IS NULL').bind(r).all<Row>()).results) ks.add(String(k.kind ?? 'normal'));
+        kind = ks.size ? Array.from(ks).map((k) => (k === 'offsite' ? 'Offsite' : k.charAt(0).toUpperCase() + k.slice(1))).join(' + ') : '—';
+      }
+      const plf = files.filter((f) => f.mail_id === m.id && f.kind === 'pl').slice(-1)[0];
+      const link = m.pl_token ? plLink(site, String(m.pl_token)) : null;
+      const r3x = (v: number) => Math.round(v * 1000) / 1000;
+      const tot = parts.reduce((a, x) => ({ lines: a.lines + x.lines, qty: r3x(a.qty + x.qty), pLines: a.pLines + x.pLines, pQty: r3x(a.pQty + x.pQty), rolls: a.rolls + x.rolls }), { lines: 0, qty: 0, pLines: 0, pQty: 0, rolls: 0 });
+      const text = [
+        `Packing List — ${sys} · ${plant} · ${dd}`, '',
+        `Pick ID: ${parts.map((x) => `${x.uid} (${x.rid})`).join(', ')}`,
+        ...(() => { const j = parts.map((x) => sumOf.get(Number(m.id))?.jobs.get(x.rid)).filter(Boolean); return j.length ? [`JOB ID: ${j.join(', ')}`] : []; })(),
+        `Pick: ${kind}`,
+        `Plan: ${tot.lines} lines · QTY ${tot.qty}`,
+        `Picked: ${tot.pLines} lines · ${tot.rolls} rolls · QTY ${tot.pQty}`,
+        `Not picked: ${Math.max(0, tot.lines - tot.pLines)} lines · QTY ${r3x(Math.max(0, tot.qty - tot.pQty))}`,
+        `Packing List: ${plf?.name ?? ''} (attached)`,
+        ...(link ? [`Open it in the system (sign in): ${link}`] : []),
+        '', ...(m.status === 'mailpl' ? [] : [`Run: ${String(m.note ?? '')}`]),
+        m.status === 'mailpl' ? `Made on Pick & Dispatch by ${String(m.from_addr ?? '')}` : `Mail: “${String(m.subject ?? '')}” from ${String(m.from_addr ?? '')}`,
+        ...(sumOf.get(Number(m.id)) ? ['', sumOf.get(Number(m.id))!.text] : []),
+      ].join('\n');
+      sendOf.set(Number(m.id), {
+        to: plTo, subject: `Packing List · ${plant} · ${dd} · ${parts.map((x) => x.uid).join(', ')} (${sys})`, text,
+        html: inboxCard({ status: 'done', div: d, picks: pk, text: (sumOf.get(Number(m.id)) ? text.slice(0, text.indexOf('\n\nPlant summary')) : text).split('\n').slice(2).join('\n'), link, plName: plf ? String(plf.name) : null, files: plf ? [String(plf.name)] : [], table: sumOf.get(Number(m.id))?.html ?? null }),
+      });
+    }
+  }
+  // v265: a mail written in the system (Profile → Mail): the script sends it as it is, with its files
+  for (const m of rows.filter((x) => x.status === 'compose')) {
+    const o = optsOf(m.opts) as { to?: string[]; subject?: string; text?: string; html?: string };
+    if (o.to?.length) sendOf.set(Number(m.id), { to: o.to, subject: String(o.subject ?? m.subject ?? ''), text: String(o.text ?? ''), html: String(o.html ?? '') });
+  }
+  return { sendOf, sumOf };
+}
+
+/* ---------------------------------------------------------------- v275 (API 180): mail straight from the worker
+ * Cloudflare Email Service (binding EMAIL + MAIL_FROM) and Microsoft 365 (Graph sendMail with an Entra app) send the
+ * Packing List mails and the mails written in the system, so the Gmail script's daily limit (100 recipients on a
+ * gmail.com account) no longer stops them. Settings → Email auto → Mail sending chooses the order; whatever these could
+ * not send stays for the Gmail script, as before. No key is ever in the code: bindings / Secrets only.
+ */
+type MailOut = InboxSend & { files: { name: string; mime: string; b64: string }[] };
+type MailWay = { key: 'cloudflare' | 'm365'; label: string; send: (env: Env, m: MailOut) => Promise<void> };
+const mailErr = (e: unknown) => { const c = (e as { code?: unknown })?.code; return `${c ? `${String(c)} ` : ''}${e instanceof Error ? e.message : String(e)}`.replace(/\s+/g, ' ').trim().slice(0, 240); };
+const b64Size = (b: string) => Math.floor((b.length * 3) / 4);
+function fromOf(v: string): { email: string; name: string } {
+  const m = /^\s*"?([^"<]*?)"?\s*<\s*([^>\s]+@[^>\s]+)\s*>\s*$/.exec(v);
+  return m ? { email: m[2], name: m[1].trim() || 'MAS Automate Pick' } : { email: v.trim(), name: 'MAS Automate Pick' };
+}
+async function viaCloudflare(env: Env, m: MailOut) {
+  if (!env.EMAIL || !env.MAIL_FROM) throw new Error('not set up (binding EMAIL + MAIL_FROM)');
+  const size = m.files.reduce((a, f) => a + f.b64.length, 0) + m.html.length + m.text.length;
+  if (size > 5 * 1024 * 1024 - 64 * 1024) throw new Error('too big for Cloudflare (5 MB a mail)');
+  await env.EMAIL.send({
+    from: fromOf(env.MAIL_FROM), to: m.to, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}),
+    ...(m.files.length ? { attachments: m.files.map((f) => ({ content: f.b64, filename: f.name, type: f.mime, disposition: 'attachment' })) } : {}),
+  });
+}
+let msTok: { tok: string; exp: number; key: string } | null = null;
+async function msToken(env: Env): Promise<string> {
+  const key = `${env.MS_TENANT_ID}|${env.MS_CLIENT_ID}`;
+  if (msTok && msTok.key === key && Date.now() < msTok.exp - 120e3) return msTok.tok;
+  const r = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(String(env.MS_TENANT_ID))}/oauth2/v2.0/token`, {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: String(env.MS_CLIENT_ID), client_secret: String(env.MS_CLIENT_SECRET), scope: 'https://graph.microsoft.com/.default', grant_type: 'client_credentials' }),
+  });
+  const j = (await r.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string; error_description?: string };
+  if (!r.ok || !j.access_token) throw new Error(`sign-in failed: ${String(j.error_description ?? j.error ?? r.status).split(/\r?\n/)[0].slice(0, 160)}`);
+  msTok = { tok: j.access_token, exp: Date.now() + Number(j.expires_in ?? 3600) * 1000, key };
+  return j.access_token;
+}
+async function viaM365(env: Env, m: MailOut) {
+  if (!env.MS_TENANT_ID || !env.MS_CLIENT_ID || !env.MS_CLIENT_SECRET || !env.MS_SENDER) throw new Error('not set up (MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET, MS_SENDER)');
+  if (m.files.reduce((a, f) => a + b64Size(f.b64), 0) > 3 * 1024 * 1024) throw new Error('too big for Microsoft 365 (3 MB of files a mail)');
+  const tok = await msToken(env);
+  const r = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(env.MS_SENDER)}/sendMail`, {
+    method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: {
+        subject: m.subject, body: m.html ? { contentType: 'HTML', content: m.html } : { contentType: 'Text', content: m.text },
+        toRecipients: m.to.map((a) => ({ emailAddress: { address: a } })),
+        ...(m.files.length ? { attachments: m.files.map((f) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: f.name, contentType: f.mime, contentBytes: f.b64 })) } : {}),
+      },
+      saveToSentItems: true,
+    }),
+  });
+  if (r.status !== 202) {
+    const j = (await r.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+    if (r.status === 401) msTok = null;
+    throw new Error(`${r.status} ${j.error?.code ?? ''} ${String(j.error?.message ?? '').slice(0, 160)}`);
+  }
+}
+type MailVia = 'auto' | 'cloudflare' | 'm365' | 'gmail';
+const mailReady = (env: Env) => ({ cloudflare: !!(env.EMAIL && env.MAIL_FROM), m365: !!(env.MS_TENANT_ID && env.MS_CLIENT_ID && env.MS_CLIENT_SECRET && env.MS_SENDER) });
+async function mailViaOf(env: Env): Promise<MailVia> {
+  try { const r = await env.DB.prepare("SELECT v FROM config WHERE k = 'mail_via'").first<{ v: string }>(); const v = String(r?.v ?? 'auto'); return (['auto', 'cloudflare', 'm365', 'gmail'].includes(v) ? v : 'auto') as MailVia; } catch { return 'auto'; }
+}
+async function mailWays(env0: Env, env: Env): Promise<MailWay[]> {
+  const via = await mailViaOf(env); const ok = mailReady(env0);
+  const all: MailWay[] = [{ key: 'cloudflare', label: 'Cloudflare', send: viaCloudflare }, { key: 'm365', label: 'Microsoft 365', send: viaM365 }];
+  const order = via === 'gmail' ? [] : via === 'm365' ? [all[1], all[0]] : all;
+  return order.filter((w) => ok[w.key]);
+}
+/** send one outbox row (a Packing List / a written mail) from the worker; what it could not send stays for the Gmail script */
+async function mailDirect(env0: Env, id: number, site: string): Promise<{ ok: boolean; via?: string; err?: string; skipped?: string }> {
+  const env = inboxEnv(env0, 'active');
+  const ways = await mailWays(env0, env);
+  if (!ways.length) return { ok: false, skipped: 'off' };
+  const m = await env.DB.prepare('SELECT id, msg_id, thread_id, subject, from_addr, status, note, rid, pl_token, opts FROM inbox_mail WHERE id = ?').bind(id).first<Row>();
+  if (!m || !['mailpl', 'compose', 'done'].includes(String(m.status))) return { ok: false, skipped: 'not a mail to send' };
+  if (optsOf(m.opts).direct?.ok) return { ok: true, via: optsOf(m.opts).direct?.via, skipped: 'sent already' };
+  const files = (await env.DB.prepare("SELECT id, mail_id, name, kind, mime FROM inbox_file WHERE mail_id = ? AND kind IN ('pl', 'cmp') ORDER BY id").bind(id).all<Row>()).results;
+  const { sendOf } = await inboxSendsOf(env0, env, [m], files, await inboxPicks(env0, [m]), site);
+  const snd = sendOf.get(id);
+  if (!snd || !snd.to.length) return { ok: false, skipped: 'nothing to send' };
+  const put = async (d: NonNullable<InboxOpts['direct']>, sentNow: boolean) => {
+    const cur = await env.DB.prepare('SELECT opts FROM inbox_mail WHERE id = ?').bind(id).first<{ opts: string | null }>();
+    const o = optsOf(cur?.opts); o.direct = d;
+    if (sentNow) o.sent = { at: d.at, ok: true, via: d.via, tries: (o.sent?.tries ?? 0) + 1 };
+    await d1Retry(() => (sentNow && String(m.status) !== 'done'
+      ? env.DB.prepare('UPDATE inbox_mail SET opts = ?, reply_at = ?, upd_at = ? WHERE id = ?').bind(JSON.stringify(o), d.at, now(), id)
+      : env.DB.prepare('UPDATE inbox_mail SET opts = ?, upd_at = ? WHERE id = ?').bind(JSON.stringify(o), now(), id)).run());
+  };
+  await put({ at: now(), ok: false, pending: true }, false);
+  const kind = String(m.status) === 'compose' ? 'cmp' : 'pl';
+  const fs = files.filter((f) => f.kind === kind); const use = kind === 'pl' ? fs.slice(-1) : fs;
+  const att: MailOut['files'] = [];
+  for (const f of use) att.push({ name: String(f.name), mime: String(f.mime || 'application/octet-stream'), b64: await inboxB64(env, Number(f.id)) });
+  const errs: string[] = [];
+  for (const w of ways) {
+    try {
+      await w.send(env0, { ...snd, files: att });
+      await put({ at: now(), ok: true, via: w.key }, true);
+      await inboxPing(env, id);
+      return { ok: true, via: w.key };
+    } catch (e) { errs.push(`${w.label}: ${mailErr(e)}`); }
+  }
+  const err = errs.join(' · ').slice(0, 400);
+  console.log('mail', id, err);
+  await put({ at: now(), ok: false, err }, false);
+  await inboxPing(env, id);
+  return { ok: false, err };
 }
 
 /* ---------------------------------------------------------------- v231 (API 149): keep the last 30 days only
@@ -8391,7 +8587,9 @@ async function handleSocial(env: Env, req: Request, p: string, url: URL): Promis
     for (const f of files) await inboxPut(M, id, { name: String(f.name ?? 'file').slice(0, 150), mime: f.mime, b64: f.b64 }, 'cmp');
     await d1Retry(() => U.prepare("UPDATE inbox_mail SET status = 'compose' WHERE id = ?").bind(id).run());
     try { await logActivity(M, me, 'mail', `Mail “${subject}” to ${to.join(', ')}${files.length ? ` · ${files.length} file(s)` : ''}`); } catch { /* no activity table */ }
-    return json({ ok: true, id });
+    // v275: straight from the worker when it can (Cloudflare / Microsoft 365); else the Gmail script, as before
+    const direct = await mailDirect(env, id, '').catch((e) => ({ ok: false, err: mailErr(e) }));
+    return json({ ok: true, id, direct });
   }
   if (p === '/api/mail/sent' && req.method === 'GET') {
     const all = s.role === 'admin' && url.searchParams.get('all') === '1';
@@ -8401,9 +8599,11 @@ async function handleSocial(env: Env, req: Request, p: string, url: URL): Promis
     const ids = rows.map((r) => Number(r.id));
     const fs = ids.length ? (await U.prepare("SELECT mail_id, name, size FROM inbox_file WHERE kind = 'cmp' AND mail_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).all<Row>()).results : [];
     const script = (await U.prepare("SELECT MAX(reply_at) at FROM inbox_mail WHERE reply_at IS NOT NULL").first<{ at: string | null }>())?.at ?? null;
-    return json({ script, mails: rows.map((r) => { let o: { to?: string[]; text?: string; sent?: { ok: boolean; err?: string } } = {}; try { o = JSON.parse(String(r.opts ?? '{}')); } catch { o = {}; }
+    return json({ script, mails: rows.map((r) => { let o: { to?: string[]; text?: string; sent?: { ok: boolean; err?: string; waiting?: boolean }; direct?: { ok: boolean; via?: string; err?: string } } = {}; try { o = JSON.parse(String(r.opts ?? '{}')); } catch { o = {}; }
       const sendErr = r.reply_at && o.sent && !o.sent.ok && o.sent.err ? String(o.sent.err) : null; // v274: Gmail could not send it
-      return { id: r.id, at: r.at, by: r.from_addr, subject: r.subject, to: o.to ?? [], text: String(o.text ?? '').split('\n\n— Sent from MAS')[0].slice(0, 400), sentAt: sendErr ? null : r.reply_at ?? null, sendErr, files: fs.filter((f) => f.mail_id === r.id).map((f) => ({ name: f.name, size: f.size })) }; }) });
+      const via = r.reply_at && !sendErr ? (o.direct?.ok ? String(o.direct.via ?? '') : 'gmail') : null; // v275
+      const directErr = !r.reply_at && o.direct && !o.direct.ok && o.direct.err ? String(o.direct.err) : null;
+      return { id: r.id, at: r.at, by: r.from_addr, subject: r.subject, to: o.to ?? [], text: String(o.text ?? '').split('\n\n— Sent from MAS')[0].slice(0, 400), sentAt: sendErr ? null : r.reply_at ?? null, sendErr, via, directErr, waiting: !r.reply_at && !!o.sent?.waiting, files: fs.filter((f) => f.mail_id === r.id).map((f) => ({ name: f.name, size: f.size })) }; }) });
   }
   throw new HttpError(404, 'Not found.');
 }

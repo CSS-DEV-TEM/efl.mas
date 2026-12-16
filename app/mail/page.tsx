@@ -6,10 +6,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Shell, { useShell } from '@/components/Shell';
+import { WAY } from '@/components/MailSending';
 import { api } from '@/lib/api';
 import { usePeople } from '@/lib/people';
 
-type Sent = { id: number; at: string; by: string; subject: string; to: string[]; text: string; sentAt: string | null; sendErr?: string | null; files: { name: string; size: number }[] };
+type Sent = { id: number; at: string; by: string; subject: string; to: string[]; text: string; sentAt: string | null; sendErr?: string | null; waiting?: boolean; via?: string | null; directErr?: string | null; files: { name: string; size: number }[] };
 type F = { name: string; mime: string; b64: string; size: number };
 const MAX = 7 * 1024 * 1024;
 const kb = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -30,7 +31,10 @@ function Inner() {
   const can = user.role !== 'viewer';
 
   const resend = async (id: number) => {
-    try { await api('/api/inbox/resend', { method: 'POST', body: { id } }); toast('Sent again — the Gmail script sends it on its next run'); void load(); }
+    try {
+      const r = await api<{ direct?: { ok: boolean; via?: string } }>('/api/inbox/resend', { method: 'POST', body: { id } });
+      toast(r.direct?.ok ? `Sent by ${WAY[String(r.direct.via)] ?? r.direct.via} ✓` : 'Sent again — the Gmail script sends it on its next run'); void load();
+    }
     catch (e) { toast(e instanceof Error ? e.message : 'Could not send again'); }
   };
   const load = useCallback(async () => { try { const r = await api<{ mails: Sent[]; script: string | null }>('/api/mail/sent'); setSent(r.mails); setScript(r.script); } catch { /* later */ } }, []);
@@ -62,8 +66,8 @@ function Inner() {
     if (!all.length) { toast('Add at least one address.'); return; }
     setBusy(true);
     try {
-      await api('/api/mail/send', { method: 'POST', body: { to: all, subject, body, files: files.map(({ name, mime, b64 }) => ({ name, mime, b64 })) } });
-      toast('Mail is on its way ✓ — the Gmail script sends it within a few minutes.');
+      const r = await api<{ direct?: { ok: boolean; via?: string } }>('/api/mail/send', { method: 'POST', body: { to: all, subject, body, files: files.map(({ name, mime, b64 }) => ({ name, mime, b64 })) } });
+      toast(r.direct?.ok ? `Mail sent ✓ (${WAY[String(r.direct.via)] ?? r.direct.via})` : 'Mail is on its way ✓ — the Gmail script sends it within a few minutes.');
       setTo([]); setToIn(''); setSubject(''); setBody(''); setFiles([]); void load();
     } catch (e) { toast(e instanceof Error ? e.message : 'Could not send.'); }
     finally { setBusy(false); }
@@ -115,7 +119,8 @@ function Inner() {
             <ul>
               {sent.map((m) => (
                 <li key={m.id}>
-                  <div className="ms-top"><b>{m.subject}</b><span className={`pill ${m.sendErr ? 'bad' : m.sentAt ? 'ok' : 'warn'}`}>{m.sendErr ? 'Not sent' : m.sentAt ? `Sent ${when(m.sentAt)}` : 'Waiting for the Gmail script'}</span></div>
+                  <div className="ms-top"><b>{m.subject}</b><span className={`pill ${m.sendErr ? 'bad' : m.sentAt ? 'ok' : 'warn'}`}>{m.sendErr ? 'Not sent' : m.waiting && !m.sentAt ? 'Waiting · Gmail daily limit' : m.sentAt ? `Sent ${when(m.sentAt)}${m.via ? ` · ${WAY[m.via] ?? m.via}` : ''}` : 'Waiting for the Gmail script'}</span></div>
+                  {m.directErr && !m.sentAt && <div className="notice warn small">The system could not send it ({m.directErr}) — the Gmail script sends it on its next run.</div>}
                   {m.sendErr && <div className="notice bad small">Gmail did not send it: {m.sendErr} <button type="button" className="btn sm" onClick={() => void resend(m.id)}>↻ Send again</button></div>}
                   <small className="muted">To {m.to.join(', ')} · {when(m.at)}{m.files.length ? ` · 📎 ${m.files.map((f) => f.name).join(', ')}` : ''}</small>
                   <p>{m.text}</p>

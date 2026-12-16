@@ -769,3 +769,16 @@ html.in-call .login-wrap::after, html.in-call .prof-hero::after { animation-play
 .cp-hint b { color: #ffb3c0; font-weight: 700; }
 .cp-hint span { opacity: .88; }
 .cp-hint code { font-family: var(--fx-mono); font-size: 11px; padding: 0 3px; border-radius: 4px; background: rgba(255, 255, 255, .08); }
+
+/* v275: Settings → Email auto → Mail sending */
+.ms-box { display: grid; gap: 10px; margin: 6px 0 10px; padding-top: 10px; border-top: 1px solid var(--fx-line, rgba(95, 243, 255, .15)); }
+.ms-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.ms-way { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--fx-line, rgba(95, 243, 255, .15)); background: rgba(255, 255, 255, .02); }
+.ms-way small { grid-column: 1 / -1; opacity: .8; line-height: 1.45; overflow-wrap: anywhere; }
+.ms-way.on { border-color: rgba(52, 211, 153, .45); }
+.ms-test { margin: 0; padding-left: 18px; }
+.ms-test li.ok { color: #34d399; } .ms-test li.bad { color: #ff8fa3; }
+.ms-box .set-row { flex-wrap: wrap; }
+.ms-box .set-row > span:first-child { flex: 1 1 320px; min-width: 0; }
+.ms-box select { min-width: 0; max-width: 100%; }
+@media (max-width: 720px) { .ms-box select, .ms-box .set-row .row, .ms-box .set-row .row input { width: 100%; } }
