@@ -21,7 +21,9 @@ export interface InboxOpts {
   /** v250: what the AI read in the mail's text — a hint only, the person confirms */
   aiHint?: { div: Div2 | null; plant: string | null; day: string | null; kind: 'normal' | 'offsite' | null; tally: boolean | null; note: string | null } | null;
   /** v274: what the Gmail script (v2) said after sending */
-  sent?: { at: string; ok: boolean; err?: string; tries?: number };
+  sent?: { at: string; ok: boolean; err?: string; tries?: number; via?: string; waiting?: boolean };
+  /** v275: the worker's own sending (Cloudflare / Microsoft 365) */
+  direct?: { at: string; ok: boolean; via?: string; err?: string; pending?: boolean };
   plants?: Partial<Record<Div2, PlantRef[]>>; usedOnly?: boolean;
   kind?: 'normal' | 'offsite'; tally?: boolean; allowOffsite?: boolean; kindDefault?: 'normal' | 'offsite';
   ask?: string; err?: string | null; reply?: string | null;

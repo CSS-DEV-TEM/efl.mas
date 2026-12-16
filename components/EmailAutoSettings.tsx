@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import { API_URL, api, getDiv } from '@/lib/api';
 import { askConfirm } from '@/lib/ask';
+import MailSending from './MailSending';
 
 export function gmailScript(o: { api: string; key: string; div: string; label: string }) {
   return `// MAS Email auto — Gmail script (${o.div === 'kreeda' ? 'MAS Kreeda' : 'MAS Active'})
@@ -119,14 +120,27 @@ function sendNew_() {
   setSeen_(seen);
 }
 
+// v276 (script v3): Gmail's daily limit (100 recipients on a gmail.com account) — a mail that would go over it waits in the
+// system's queue and goes by itself on a run after the limit resets (every 5 minutes it looks again); nothing is lost.
+var QUOTA_RE_ = /too many times for one day/i;
+function recipients_(m) {
+  return [m.getFrom(), m.getTo(), m.getCc()].join(',').split(',').filter(function (a) { return a.indexOf('@') > 0; }).length;
+}
 function replyDone_() {
+  var left = MailApp.getRemainingDailyQuota(); // recipients Gmail still lets this account send today
   call_('/api/inbox/outbox').mails.forEach(function (x) {
    // v274: one mail that fails (a file, Gmail) no longer stops the others — the system is told why
    try {
     // a Packing List made on Pick & Dispatch has no mail to reply to: it only goes to the saved addresses
-    var err = ''; // v274 (script v2): the system is told if Gmail could not send it — the page shows why, with Send again
-    var m = null; if (x.status !== 'mailpl') { try { m = GmailApp.getMessageById(x.msg_id); } catch (e) { m = null; } }
+    var err = '';
+    var m = null; if (x.status !== 'mailpl' && !x.replied) { try { m = GmailApp.getMessageById(x.msg_id); } catch (e) { m = null; } }
+    var need = (m ? (x.status === 'error' ? 1 : recipients_(m)) : 0) + (x.send && x.send.to ? x.send.to.length : 0);
+    if (need > 0 && need > left) {
+      call_('/api/inbox/sent', 'post', { id: x.id, v: 3, wait: true, err: 'Gmail daily limit: ' + left + ' left, this needs ' + need + ' — it goes when the limit resets' });
+      return;
+    }
     var opts = { attachments: (x.att || []).map(function (a) { var d = call_('/api/inbox/pldata?id=' + a.id); return Utilities.newBlob(Utilities.base64Decode(d.b64), d.mime, d.name); }) };
+    var replied = !!x.replied;
     if (m) {
       var ids = (x.picks || []).map(function (p) { return (p.pick_id || '') + ' (' + p.rid + ')'; }).join(', ');
       var head = ids ? 'Pick ID: ' + ids + '\\n\\n' : '';
@@ -141,19 +155,26 @@ function replyDone_() {
         : head + (x.pl_name ? 'Packing List attached: ' + x.pl_name + '\\n' : '') + (x.note || '') + (x.link ? '\\n\\nOpen it in the system: ' + x.link : '');
       body = TAG_ + '\\n' + body + (x.menu ? '\\n' + x.menu : '');
       // the templates come as a page with ✉ New mail buttons (the plain text is there too)
-      if (x.html) opts.htmlBody = x.html + '<pre style="font-family:Consolas,monospace;font-size:12px;color:#555">' + String(x.menu || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
-      try { if (x.status === 'error') m.reply(body, opts); else m.replyAll(body, opts); }
-      catch (e) { err = 'Reply: ' + e; Logger.log(err); }
+      var ropts = { attachments: opts.attachments };
+      if (x.html) ropts.htmlBody = x.html + '<pre style="font-family:Consolas,monospace;font-size:12px;color:#555">' + String(x.menu || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
+      try { if (x.status === 'error') m.reply(body, ropts); else m.replyAll(body, ropts); replied = true; left -= (x.status === 'error' ? 1 : recipients_(m)); }
+      catch (e) {
+        if (QUOTA_RE_.test(String(e))) { left = 0; call_('/api/inbox/sent', 'post', { id: x.id, v: 3, wait: true, err: String(e) }); return; }
+        err = 'Reply: ' + e; Logger.log(err);
+      }
     }
     // the Packing List to the addresses saved in Settings → Email auto (a separate mail, with a summary)
     if (x.send && x.send.to && x.send.to.length) {
-      try { GmailApp.sendEmail(x.send.to.join(','), x.send.subject, TAG_ + '\\n' + x.send.text, { htmlBody: x.send.html, attachments: opts.attachments, name: 'MAS Email auto' }); }
-      catch (e) { err = (err ? err + ' · ' : '') + String(e); Logger.log('Packing List mail: ' + e); } // never twice by itself (Send again on the page)
+      try { GmailApp.sendEmail(x.send.to.join(','), x.send.subject, TAG_ + '\\n' + x.send.text, { htmlBody: x.send.html, attachments: opts.attachments, name: 'MAS Email auto' }); left -= x.send.to.length; }
+      catch (e) {
+        if (QUOTA_RE_.test(String(e))) { left = 0; call_('/api/inbox/sent', 'post', { id: x.id, v: 3, wait: true, replied: replied, err: String(e) }); return; }
+        err = (err ? err + ' · ' : '') + String(e); Logger.log('Packing List mail: ' + e); // never twice by itself (Send again on the page)
+      }
     } else if (x.status === 'mailpl' || x.status === 'compose') err = 'No address to send it to (Settings → Email auto).';
-    call_('/api/inbox/sent', 'post', { id: x.id, v: 2, err: err });
+    call_('/api/inbox/sent', 'post', { id: x.id, v: 3, err: err });
    } catch (e2) {
     Logger.log('Mail ' + x.id + ': ' + e2);
-    try { call_('/api/inbox/sent', 'post', { id: x.id, v: 2, err: 'Script: ' + e2 }); } catch (e3) { /* the next run */ }
+    try { call_('/api/inbox/sent', 'post', { id: x.id, v: 3, err: 'Script: ' + e2 }); } catch (e3) { /* the next run */ }
    }
   });
 }
@@ -237,6 +258,7 @@ export default function EmailAutoSettings({ toast }: { toast: (m: string) => voi
           <button className="btn primary" disabled={savingFrom || !plToDirty} onClick={() => void savePlTo()}>{savingFrom ? 'Saving…' : 'Save addresses'}</button>
         </span>
       </div>
+      <MailSending toast={toast} />
       <label className="set-row"><span><b>Gmail label</b><small>The script puts this label on the mails it worked (to see them in Gmail).</small></span><input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} style={{ maxWidth: 220 }} /></label>
       {fresh && (
         <div className="ea-script">
