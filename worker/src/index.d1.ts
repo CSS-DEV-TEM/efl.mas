@@ -789,7 +789,7 @@ async function logActivity(env: Env, user: string, action: string, detail: strin
 
 type Row = Record<string, unknown>;
 /** Raised whenever the website needs a newer Worker. 5 = dispatch + letter SOs (E101697207). */
-const API_VERSION = 187; // 10 = D1 with refresh-on-activity (/api/changes)
+const API_VERSION = 188; // 10 = D1 with refresh-on-activity (/api/changes)
 
 function mapPlan(rows: Row[], fallbackWeek: string) {
   const out: Row[] = [];
@@ -1972,6 +1972,70 @@ async function handleZroll(env: Env, req: Request) {
   const rows = (await senv.DB.prepare(`${cte} SELECT * FROM y WHERE ${where} ORDER BY bin_ok DESC, barcode LIMIT ?3`).bind(binArg, q, limit, hasStatus ? 1 : 0).all<Row>()).results;
   const upl = await env.DB.prepare("SELECT file_name, row_count, uploaded_by, uploaded_at, rid FROM uploads WHERE src = 'zroll' AND rid IN (?1, '') ORDER BY (rid = ?1) DESC, id DESC LIMIT 1").bind(rid).first<Row>();
   return json({ rid, bin, hasStatus, gate: st.rollGate !== false, upload: upl ?? null, summary: sum, rows });
+}
+
+/**
+ * v284 (API 188) — the store map on the Dashboard: the ZROLLMGT rolls of the plan in view, by StorageBin.
+ *   GET /api/storemap?rids=a,b          → {bins:[{bin,n,qty,mats,tn,nonur,ok}], picked:[{bin,n,qty}], rule, at}
+ *   GET /api/storemap?rids=a,b&bin=C-18 → {bin, rolls:[{barcode,material,batch,qty,uom,status,tn,picked}]}
+ * Read only. A roll in two of the Picks is counted once (by barcode). The rolls by bin are kept per Pick until a new
+ * ZROLLMGT is uploaded for it, so opening the Dashboard again reads only the uploads row and the picks of the plan.
+ */
+const smapCache = new Map<string, { at: string; rolls: Row[] }>();
+const binKey = (v: unknown) => up(v).replace(/\s+/g, '');
+async function handleStoreMap(env: Env, req: Request) {
+  await requireUser(env, req);
+  const sp = new URL(req.url).searchParams;
+  const rids = Array.from(new Set(String(sp.get('rids') || '').split(',').map((x) => scopeRid(x.trim())).filter(Boolean))).slice(0, 8);
+  if (!rids.length) rids.push('');
+  const one = binKey(sp.get('bin'));
+  const isUr = (st: unknown) => { const v = up(st).replace(/[\s-]+/g, ''); return !v || ['UR', 'UNRESTRICTED', 'UNRESTRICTEDUSE', 'UNRESTRICTEDSTOCK', 'UNREST'].includes(v); };
+  const rule = binRule(await getSettings(env));
+  const rolls = new Map<string, Row>();
+  let at = '';
+  for (const rid of rids) {
+    const senv = await envFor(env, rid);
+    if (one) {
+      const zr = (await senv.DB.prepare("SELECT barcode, bin, material, batch, qty, uom, status, tn FROM zroll WHERE replace(upper(COALESCE(bin, '')), ' ', '') = ? ORDER BY barcode LIMIT 400").bind(one).all<Row>()).results;
+      for (const z of zr) if (!rolls.has(String(z.barcode))) rolls.set(String(z.barcode), z);
+      continue;
+    }
+    const zAt = (await env.DB.prepare("SELECT MAX(uploaded_at) at FROM uploads WHERE src = 'zroll' AND rid IN (?1, '')").bind(rid).first<{ at: string | null }>())?.at ?? '';
+    if (zAt > at) at = zAt;
+    const key = `${env.DIV || 'active'}|${rid}`;
+    let c = smapCache.get(key);
+    if (!c || c.at !== zAt) {
+      c = { at: zAt, rolls: (await senv.DB.prepare('SELECT barcode, bin, material, qty, status, tn FROM zroll').all<Row>()).results };
+      smapCache.set(key, c);
+      if (smapCache.size > 40) smapCache.delete(smapCache.keys().next().value as string);
+    }
+    for (const z of c.rolls) if (!rolls.has(String(z.barcode))) rolls.set(String(z.barcode), z);
+  }
+  // the rolls this plan picked (saved picks of these Picks)
+  const pk = new Map<string, number>();
+  if (rids[0]) for (const x of (await env.DB.prepare('SELECT pallet, ROUND(SUM(qty), 3) q FROM picks WHERE week IN (SELECT value FROM json_each(?)) AND cancelled_at IS NULL GROUP BY pallet').bind(JSON.stringify(rids)).all<{ pallet: string; q: number }>()).results) pk.set(up(x.pallet), Number(x.q) || 0);
+  if (one) {
+    const list = Array.from(rolls.values()).map((z) => ({ barcode: z.barcode, material: z.material, batch: z.batch, qty: Number(z.qty) || 0, uom: z.uom ?? null, status: z.status ?? null, tn: z.tn && String(z.tn).replace(/^\||\|$/g, '') || null, picked: pk.get(up(z.barcode)) ?? 0 }));
+    return json({ bin: one, ok: rule.ok(one), rolls: list });
+  }
+  const bins = new Map<string, { bin: string; n: number; qty: number; mats: Set<string>; tn: number; nonur: number }>();
+  const picked = new Map<string, { bin: string; n: number; qty: number }>();
+  for (const z of rolls.values()) {
+    const b = binKey(z.bin) || '(NO BIN)';
+    let o = bins.get(b);
+    if (!o) bins.set(b, o = { bin: b, n: 0, qty: 0, mats: new Set(), tn: 0, nonur: 0 });
+    o.n++; o.qty += Number(z.qty) || 0; o.mats.add(String(z.material ?? ''));
+    if (z.tn && String(z.tn).replace(/\|/g, '')) o.tn++;
+    if (!isUr(z.status)) o.nonur++;
+    const q = pk.get(up(z.barcode));
+    if (q !== undefined) { let p0 = picked.get(b); if (!p0) picked.set(b, p0 = { bin: b, n: 0, qty: 0 }); p0.n++; p0.qty += q; }
+  }
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  return json({
+    at, rule: { mode: rule.mode, label: rule.label },
+    bins: Array.from(bins.values()).map((o) => ({ bin: o.bin, n: o.n, qty: r3(o.qty), mats: o.mats.size, tn: o.tn, nonur: o.nonur, ok: rule.ok(o.bin) })),
+    picked: Array.from(picked.values()).map((o) => ({ ...o, qty: r3(o.qty) })).sort((a, b) => b.n - a.n),
+  });
 }
 
 /**
@@ -9703,6 +9767,7 @@ export default {
       // the Plant + SO Plant pairs in the ZMMBE uploads (for Settings → ZMMBE plants)
       else if (p === '/api/follow') res = await handleFollow(env, req);
       else if (p === '/api/zroll' && req.method === 'GET') res = await handleZroll(env, req);
+      else if (p === '/api/storemap' && req.method === 'GET') res = await handleStoreMap(env, req);
       else if (p === '/api/plan-report' && req.method === 'GET') res = await handlePlanReport(env, req);
       else if (p === '/api/plan-check' && req.method === 'POST') res = await handlePlanCheck(env, req);
       else if (p === '/api/plan-diagnose' && req.method === 'POST') res = await handlePlanDiagnose(env, req);
