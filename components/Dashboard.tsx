@@ -2,6 +2,7 @@
 import TodayPanel from './TodayPanel';
 import { setUiMode } from '@/lib/uimode';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import StoreMap from '@/components/StoreMap';
 import { PageLoading } from '@/components/Loader';
 import Link from 'next/link';
 import { useShell } from '@/components/Shell';
@@ -430,6 +431,13 @@ export default function Dashboard({ planType = 'week' }: { planType?: 'week' | '
           })}
         </nav>
       )}
+
+      {data && repIds.length > 0 && <StoreMap rids={repIds} rev={data.rev ?? null} period={isDay ? (data.day ? dayLabel(data.day) : 'Day plan') : data.week ? weekLabel(data.week) : 'Week plan'}
+        kpis={[
+          { icon: 'lines', label: 'Plan lines done', value: `${fmt(t.done)} / ${fmt(t.lines)}`, sub: `${t.lines ? Math.round((t.done / t.lines) * 100) : 0}% · ${fmt(t.open)} open` },
+          { icon: 'qty', label: 'Picked QTY', value: fmt(t.dispatched, 0), sub: `of ${fmt(t.qty, 0)} · ${t.qty ? Math.round(Math.min(100, (t.dispatched / t.qty) * 100)) : 0}%` },
+          { icon: 'short', label: 'Short of Full UR', value: fmt(t.short, 0), sub: `${fmt(t.shortLines)} open line${t.shortLines === 1 ? '' : 's'}` },
+        ]} />}
 
       {data && rows.length > 0 && (() => {
         // At a glance: how far the plan is, and what to do next (each opens the lines or the page that does it)
